@@ -40,8 +40,8 @@ const MAX_AVERAGE_SAMPLES = 10;
 const ALWAYS_READ = ['cpu', 'memory', 'swap'];
 
 /**
- * Adds the resource monitor indicator to the top bar while the extension is enabled, in the area and position chosen in
- * the preferences.
+ * Adds the resource monitor indicator to the top bar while the extension is enabled, in the area and position
+ * chosen in the preferences.
  */
 export default class ResourceMonitorExtension extends Extension {
 
@@ -60,6 +60,9 @@ export default class ResourceMonitorExtension extends Extension {
         this.#placeIndicator();
     }
 
+    /**
+     * Replaces the indicator so it sits in the configured top-bar area and position.
+     */
     #placeIndicator() {
         this.#indicator?.destroy();
         this.#indicator = new Indicator(this);
@@ -135,6 +138,9 @@ class Indicator extends PanelMenu.Button {
         this.#restartTimer();
     }
 
+    /**
+     * Builds the menu section for sensor rows and the actions that open System Monitor and preferences.
+     */
     #buildMenu() {
         this.#menuSection = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this.#menuSection);
@@ -143,11 +149,19 @@ class Indicator extends PanelMenu.Button {
         this.menu.addAction('Preferences', () => this.#extension.openPreferences());
     }
 
+    /**
+     * Opens GNOME System Monitor and hides the overview.
+     */
     #openSystemMonitor() {
         Shell.AppSystem.get_default().lookup_app('org.gnome.SystemMonitor.desktop')?.activate();
         Main.overview.hide();
     }
 
+    /**
+     * Applies a settings change: restarts the timer, rebuilds the sensor rows, or redraws the current readings.
+     *
+     * @param {string} key - The settings key that changed.
+     */
     #onSettingChanged(key) {
         if (key === 'update-interval') {
             this.#restartTimer();
@@ -162,6 +176,27 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
+    /**
+     * Drops stored readings and history for sensors that are no longer configured.
+     */
+    #dropUnusedReadings() {
+        const kinds = new Set(this.#sensors.map(({sensor}) => sensor.kind));
+        for (const kind of this.#readings.keys()) {
+            if (!kinds.has(kind) && !ALWAYS_READ.includes(kind)) {
+                this.#readings.delete(kind);
+                this.#history.delete(kind);
+            }
+        }
+        for (const kind of this.#levels.keys()) {
+            if (!kinds.has(kind)) {
+                this.#levels.delete(kind);
+            }
+        }
+    }
+
+    /**
+     * Restarts the polling timer with the configured update interval.
+     */
     #restartTimer() {
         this.#stopTimer();
         const interval = this.#settings.get_uint('update-interval');
@@ -171,6 +206,10 @@ class Indicator extends PanelMenu.Button {
         });
     }
 
+    /**
+     * Samples CPU, memory, swap and rates, records the fresh non-GPU readings, redraws the indicator, and refreshes
+     * GPUs when a GPU sensor is configured.
+     */
     #update() {
         // The first sample has no earlier counters, so CPU and rates stay hidden and are not averaged.
         const isFirstSample = this.#previousCpu === null;
@@ -190,6 +229,9 @@ class Indicator extends PanelMenu.Button {
         this.#updateGpusIfNeeded();
     }
 
+    /**
+     * Reads network and disk counters and stores the rates since the previous sample.
+     */
     #sampleCounters() {
         const now = GLib.get_monotonic_time();
         const seconds = (now - this.#previousTime) / GLib.USEC_PER_SEC;
@@ -203,6 +245,9 @@ class Indicator extends PanelMenu.Button {
         this.#previousTime = now;
     }
 
+    /**
+     * Rebuilds the top-bar sections and menu rows from the stored sensor configuration.
+     */
     #buildSections() {
         for (const {section} of this.#sensors) {
             section.destroy();
@@ -221,23 +266,12 @@ class Indicator extends PanelMenu.Button {
         });
     }
 
-    #dropUnusedReadings() {
-        const kinds = new Set(this.#sensors.map(({sensor}) => sensor.kind));
-        for (const kind of this.#readings.keys()) {
-            if (!kinds.has(kind) && !ALWAYS_READ.includes(kind)) {
-                this.#readings.delete(kind);
-                this.#history.delete(kind);
-            }
-        }
-        for (const kind of this.#levels.keys()) {
-            if (!kinds.has(kind)) {
-                this.#levels.delete(kind);
-            }
-        }
-    }
-
+    /**
+     * Applies the latest non-GPU samples to the configured sensors, hiding a sensor whose reading is not yet available.
+     */
     #applySamples() {
-        const mountPoints = this.#sensors.some(({sensor}) => sensor.kind.startsWith('disk:')) ? readMountPoints() : null;
+        const hasDiskSensor = this.#sensors.some(({sensor}) => sensor.kind.startsWith('disk:'));
+        const mountPoints = hasDiskSensor ? readMountPoints() : null;
         for (const {sensor: {kind}} of this.#sensors) {
             const target = kindTarget(kind);
             if (isNetKind(kind)) {
@@ -258,6 +292,9 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
+    /**
+     * Starts a GPU sample when a GPU sensor is configured, or clears stored GPU readings when none remain.
+     */
     #updateGpusIfNeeded() {
         if (this.#sensors.some(({sensor}) => isGpuKind(sensor.kind))) {
             this.#updateGpus();
@@ -266,6 +303,11 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
+    /**
+     * Reads GPU usage, load and temperature, then records and redraws the GPU readings.
+     *
+     * @returns {Promise<void>} - Resolves once the GPU readings are stored, or sooner when a read is already running.
+     */
     async #updateGpus() {
         if (this.#isReadingGpus) return;
         this.#isReadingGpus = true;
@@ -281,6 +323,11 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
+    /**
+     * Logs GPU read errors once, until the set of messages changes.
+     *
+     * @param {Error[]} errors - The errors from the latest GPU read.
+     */
     #logGpuErrors(errors) {
         const message = errors.map(err => err.message).join('; ');
         if (message && message !== this.#lastGpuError) {
@@ -289,6 +336,11 @@ class Indicator extends PanelMenu.Button {
         this.#lastGpuError = message;
     }
 
+    /**
+     * Stores GPU, load and temperature readings and clears GPU sensors whose card is no longer present.
+     *
+     * @param {import('./sampler.js').GpuUsage[]} gpus - The GPUs from the latest read.
+     */
     #storeGpus(gpus) {
         const readings = new Map();
         for (const gpu of gpus) {
@@ -311,6 +363,12 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
+    /**
+     * Stores a reading, or drops it and its history when the sensor has no current value.
+     *
+     * @param {string} kind - The sensor kind.
+     * @param {import('./sampler.js').Usage|import('./sampler.js').GpuUsage|null} reading - The reading, or null.
+     */
     #setReading(kind, reading) {
         if (reading) {
             this.#readings.set(kind, reading);
@@ -320,8 +378,13 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
-    // Only fresh samples are recorded, so re-applying samples after a settings change does not count one twice.
+    /**
+     * Records fresh samples for the sensors the predicate includes, keeping at most the configured history window.
+     *
+     * @param {function(string): boolean} isIncluded - Selects which sensor kinds to record.
+     */
     #record(isIncluded) {
+        // Only fresh samples are recorded, so re-applying samples after a settings change does not count one twice.
         for (const [kind, reading] of this.#readings) {
             if (isIncluded(kind)) {
                 const samples = this.#history.get(kind) ?? [];
@@ -331,6 +394,9 @@ class Indicator extends PanelMenu.Button {
         }
     }
 
+    /**
+     * Redraws each sensor's top-bar section and menu row from the averaged reading and its usage level.
+     */
     #render() {
         const margin = this.#settings.get_uint('switch-back-margin');
         for (const {sensor, section, item} of this.#sensors) {
@@ -349,6 +415,13 @@ class Indicator extends PanelMenu.Button {
         this.#placeholder.visible = !this.#sensors.some(({section}) => section.visible);
     }
 
+    /**
+     * Averages the latest samples of a sensor, or returns the current reading when there is no history yet.
+     *
+     * @param {string} kind - The sensor kind.
+     * @returns {import('./sampler.js').Usage|import('./sampler.js').GpuUsage|undefined} - The averaged reading, or
+     *     undefined when the sensor has none.
+     */
     #averagedReading(kind) {
         const reading = this.#readings.get(kind);
         const samples = (this.#history.get(kind) ?? []).slice(-this.#settings.get_uint('average-samples'));
@@ -356,12 +429,18 @@ class Indicator extends PanelMenu.Button {
         return {...reading, used: samples.reduce((total, value) => total + value, 0) / samples.length};
     }
 
+    /**
+     * Stops the polling timer and cancels an in-flight GPU read when the indicator is destroyed.
+     */
     #onDestroy() {
         this.#stopTimer();
         this.#cancellable.cancel();
         this.#settings = null;
     }
 
+    /**
+     * Removes the polling timer when one is running.
+     */
     #stopTimer() {
         if (this.#timerId) {
             GLib.source_remove(this.#timerId);
@@ -400,7 +479,22 @@ class Section extends St.BoxLayout {
      */
     setReading(text, level) {
         this.#label.text = text;
-        setLevelClass(this, level);
+        this.#setLevelClass(level);
+    }
+
+    /**
+     * Applies the style class for the usage level and removes the other level classes.
+     *
+     * @param {string} level - One of normal, warning or critical.
+     */
+    #setLevelClass(level) {
+        for (const name of LEVEL_CLASSES) {
+            if (name === level) {
+                this.add_style_class_name(name);
+            } else {
+                this.remove_style_class_name(name);
+            }
+        }
     }
 }
 
@@ -440,16 +534,22 @@ class SensorMenuItem extends PopupMenu.PopupBaseMenuItem {
         this.#name.text = name;
         this.#value.text = text;
         this.accessible_name = level === 'normal' ? `${name}: ${text}` : `${name}: ${text}, ${level}`;
-        setLevelClass(this, level);
+        this.#setLevelClass(level);
     }
-}
 
-function setLevelClass(actor, level) {
-    for (const name of LEVEL_CLASSES) {
-        if (name === level) {
-            actor.add_style_class_name(name);
-        } else {
-            actor.remove_style_class_name(name);
+    /**
+     * Applies the style class for the usage level and removes the other level classes.
+     *
+     * @param {string} level - One of normal, warning or critical.
+     */
+    #setLevelClass(level) {
+        for (const name of LEVEL_CLASSES) {
+            if (name === level) {
+                this.add_style_class_name(name);
+            } else {
+                this.remove_style_class_name(name);
+            }
         }
     }
 }
+

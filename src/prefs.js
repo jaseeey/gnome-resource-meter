@@ -48,7 +48,11 @@ const PREFS_CSS = `
         padding: 18px;
         border-radius: 22px;
         color: var(--accent-fg-color);
-        background: linear-gradient(to bottom, color-mix(in srgb, var(--accent-bg-color) 80%, white), var(--accent-bg-color));
+        background: linear-gradient(
+            to bottom,
+            color-mix(in srgb, var(--accent-bg-color) 80%, white),
+            var(--accent-bg-color)
+        );
         box-shadow: 0 2px 6px alpha(black, 0.25);
     }
     .about-version {
@@ -75,15 +79,24 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
         const resources = await this.#readResources(settings);
         this.#addStyles(window);
         const page = new Adw.PreferencesPage();
-        page.add(new SensorsEditor(settings, resources, window, probe => this.#readResources(settings, probe)).group);
+        page.add(new SensorsEditor(
+            settings, resources, window, shouldProbeNvidia => this.#readResources(settings, shouldProbeNvidia)
+        ).group);
         page.add(this.#buildGeneralGroup(settings));
         page.add(this.#buildAboutGroup());
         window.add(page);
     }
 
-    async #readResources(settings, probeNvidia = false) {
+    /**
+     * Reads the resources that can be offered as sensors, probing NVIDIA GPUs only when asked or already configured.
+     *
+     * @param {Gio.Settings} settings - The extension settings.
+     * @param {boolean} [shouldProbeNvidia] - Whether to run nvidia-smi even when no GPU sensor is configured.
+     * @returns {Promise<Map<string, Resource>>} - Detected resources keyed by sensor kind.
+     */
+    async #readResources(settings, shouldProbeNvidia = false) {
         const {memory, swap} = readMemory();
-        const gpus = await this.#readGpus(settings, probeNvidia);
+        const gpus = await this.#readGpus(settings, shouldProbeNvidia);
         const names = new Map([...gpus.map(gpu => [`gpu:${gpu.id}`, gpu.name]), ...storageNames()]);
         const resources = [
             ['Processor', 'cpu', 0],
@@ -102,13 +115,23 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
                 return [['Network', `net-down:${name}`, speed], ['Network', `net-up:${name}`, speed]];
             })
         ];
-        return new Map(resources.map(([category, kind, total]) => [kind, {category, name: sensorName(kind, names), total}]));
+        return new Map(resources.map(([category, kind, total]) => [
+            kind, {category, name: sensorName(kind, names), total}
+        ]));
     }
 
-    async #readGpus(settings, probeNvidia) {
+    /**
+     * Reads GPU names and totals, using nvidia-smi only when a probe is requested or a GPU sensor is already configured
+     * and the cards are not suspended.
+     *
+     * @param {Gio.Settings} settings - The extension settings.
+     * @param {boolean} shouldProbeNvidia - Whether to run nvidia-smi even when no GPU sensor is configured.
+     * @returns {Promise<import('./sampler.js').GpuUsage[]>} - The GPUs to offer as sensors.
+     */
+    async #readGpus(settings, shouldProbeNvidia) {
         const hasGpuSensor = loadSensors(settings).some(sensor => isGpuKind(sensor.kind));
         // Opening preferences must not run nvidia-smi unless a GPU sensor is already configured or one is being added.
-        const shouldProbe = probeNvidia || (hasGpuSensor && !areNvidiaCardsSuspended());
+        const shouldProbe = shouldProbeNvidia || (hasGpuSensor && !areNvidiaCardsSuspended());
         if (!shouldProbe) {
             return listGpus();
         }
@@ -116,6 +139,11 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
         return gpus.length > 0 ? gpus : listGpus();
     }
 
+    /**
+     * Loads the preferences stylesheet and removes it when the window closes.
+     *
+     * @param {Adw.PreferencesWindow} window - The window whose display receives the stylesheet.
+     */
     #addStyles(window) {
         const css = new Gtk.CssProvider();
         css.load_from_string(PREFS_CSS);
@@ -126,6 +154,12 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
         });
     }
 
+    /**
+     * Builds the general settings group for the update interval, averaging, thresholds and top-bar placement.
+     *
+     * @param {Gio.Settings} settings - The extension settings.
+     * @returns {Adw.PreferencesGroup} - The general settings group.
+     */
     #buildGeneralGroup(settings) {
         const group = new Adw.PreferencesGroup({title: 'General'});
         group.add(this.#buildSpinRow(settings, 'update-interval', 'Update interval', 'Seconds between updates'));
@@ -139,6 +173,15 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
         return group;
     }
 
+    /**
+     * Builds a spin row bound to an integer settings key, using the schema range.
+     *
+     * @param {Gio.Settings} settings - The extension settings.
+     * @param {string} key - The settings key to bind.
+     * @param {string} title - The row title.
+     * @param {string} subtitle - The row subtitle.
+     * @returns {Adw.SpinRow} - The bound spin row.
+     */
     #buildSpinRow(settings, key, title, subtitle) {
         const range = settings.settings_schema.get_key(key).get_range().recursiveUnpack()[1];
         const row = Adw.SpinRow.new_with_range(range[0], range[1], 1);
@@ -147,6 +190,12 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
         return row;
     }
 
+    /**
+     * Builds the row that chooses which top-bar area holds the indicator.
+     *
+     * @param {Gio.Settings} settings - The extension settings.
+     * @returns {Adw.ComboRow} - The top-bar area row.
+     */
     #buildPanelBoxRow(settings) {
         const row = new Adw.ComboRow({
             title: 'Top-bar area',
@@ -157,9 +206,19 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
         return row;
     }
 
+    /**
+     * Builds the About group with the extension icon, name, version, description and license.
+     *
+     * @returns {Adw.PreferencesGroup} - The About group.
+     */
     #buildAboutGroup() {
         const group = new Adw.PreferencesGroup();
-        const card = new Gtk.Box({orientation: Gtk.Orientation.VERTICAL, spacing: 12, margin_top: 12, margin_bottom: 12});
+        const card = new Gtk.Box({
+            orientation: Gtk.Orientation.VERTICAL,
+            spacing: 12,
+            margin_top: 12,
+            margin_bottom: 12
+        });
         const icon = new Gtk.Image({
             gicon: new Gio.FileIcon({file: this.dir.get_child('icons').get_child('processor-symbolic.svg')}),
             pixel_size: 48,
@@ -193,8 +252,9 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
 }
 
 /**
- * Edits the list of sensors: adding and removing them, their display mode, and their warning and critical thresholds,
- * which can be set as a percentage or in the resource's unit (GB or GiB, or Mbps of the link speed) with the two kept in step.
+ * Edits the list of sensors: adding and removing them, their display mode, and their warning and critical
+ * thresholds, which can be set as a percentage or in the resource's unit (GB or GiB, or Mbps of the link
+ * speed) with the two kept in step.
  */
 class SensorsEditor {
 
@@ -211,9 +271,9 @@ class SensorsEditor {
      * Builds the sensors group and keeps it in step with the stored configuration until the window closes.
      *
      * @param {Gio.Settings} settings - The extension settings holding the sensor configuration.
-     * @param {Map<string,{category:string,name:string,total:number}>} resources - The detected resources by sensor kind.
+     * @param {Map<string, Resource>} resources - The detected resources by sensor kind.
      * @param {Adw.PreferencesWindow} window - The window the group is shown in, used for actions and cleanup.
-     * @param {function(boolean=): Promise<Map>} readResources - Reloads detected resources, probing GPUs when asked.
+     * @param {function(boolean=): Promise<Map<string, Resource>>} readResources - Reloads resources, probing GPUs.
      */
     constructor(settings, resources, window, readResources) {
         this.#settings = settings;
@@ -234,6 +294,12 @@ class SensorsEditor {
         });
     }
 
+    /**
+     * Builds the add-sensor menu from the detected resources, grouped by category.
+     *
+     * @param {Adw.PreferencesWindow} window - The window that owns the add action.
+     * @returns {Gtk.MenuButton} - The button that opens the add menu.
+     */
     #buildAddButton(window) {
         const actions = new Gio.SimpleActionGroup();
         const addAction = new Gio.SimpleAction({name: 'add', parameter_type: new GLib.VariantType('s')});
@@ -263,6 +329,12 @@ class SensorsEditor {
         });
     }
 
+    /**
+     * Adds a sensor of the given kind, probes GPUs when the new sensor needs them, and expands the new row.
+     *
+     * @param {string} kind - The resource to add, such as memory or gpu:nvidia-0.
+     * @returns {Promise<void>} - Resolves once the sensor list has been saved and redrawn.
+     */
     async #add(kind) {
         this.#sensors.push(createSensor(kind, this.#resources.get(kind)?.total ?? 0));
         this.#save();
@@ -274,12 +346,18 @@ class SensorsEditor {
         this.#rows.at(-1).expanded = true;
     }
 
+    /**
+     * Reloads the sensor rows when the stored configuration changed outside this editor.
+     */
     #onSensorsChanged() {
         if (JSON.stringify(loadSensors(this.#settings)) !== this.#savedJson) {
             this.#reload();
         }
     }
 
+    /**
+     * Rebuilds the sensor rows from the stored configuration.
+     */
     #reload() {
         for (const row of this.#rows) {
             this.#group.remove(row);
@@ -292,10 +370,17 @@ class SensorsEditor {
         }
     }
 
+    /**
+     * Builds one expandable row for a sensor, with its label, display, units, decimals and thresholds.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor to show.
+     * @returns {Adw.ExpanderRow} - The row for the sensor.
+     */
     #buildRow(sensor) {
         const resource = this.#resources.get(sensor.kind);
         const total = resource?.total ?? 0;
-        const row = new Adw.ExpanderRow({title: resource?.name ?? `${sensorName(sensor.kind, new Map())} · not detected`});
+        const title = resource?.name ?? `${sensorName(sensor.kind, new Map())} · not detected`;
+        const row = new Adw.ExpanderRow({title});
         // Added rather than set through css_classes, which would drop libadwaita's own expander class.
         row.add_css_class('sensor-row');
         row.add_prefix(this.#buildDragHandle(row));
@@ -318,6 +403,12 @@ class SensorsEditor {
         return row;
     }
 
+    /**
+     * Builds the drag handle that starts a reorder of the given row.
+     *
+     * @param {Adw.ExpanderRow} row - The sensor row to drag.
+     * @returns {Gtk.Image} - The drag handle.
+     */
     #buildDragHandle(row) {
         const handle = new Gtk.Image({icon_name: 'list-drag-handle-symbolic', css_classes: ['dim-label']});
         handle.set_cursor(Gdk.Cursor.new_from_name('grab', null));
@@ -332,6 +423,12 @@ class SensorsEditor {
         return handle;
     }
 
+    /**
+     * Builds the drop target that reorders sensors when a row is dropped on the given row.
+     *
+     * @param {Adw.ExpanderRow} row - The sensor row that accepts the drop.
+     * @returns {Gtk.DropTarget} - The drop target.
+     */
     #buildDropTarget(row) {
         const target = Gtk.DropTarget.new(Adw.ExpanderRow.$gtype, Gdk.DragAction.MOVE);
         target.preload = true;
@@ -348,10 +445,22 @@ class SensorsEditor {
         return target;
     }
 
+    /**
+     * Returns the gap index under the pointer, above the row or below it.
+     *
+     * @param {Adw.ExpanderRow} row - The row under the pointer.
+     * @param {number} y - The pointer position within the row.
+     * @returns {number} - The gap before the row, or the gap after it.
+     */
     #dropGap(row, y) {
         return this.#rows.indexOf(row) + (y > row.get_height() / 2 ? 1 : 0);
     }
 
+    /**
+     * Shows the drop indicator at a gap, or clears every indicator when the gap is negative.
+     *
+     * @param {number} gap - The gap to highlight, or -1 to clear the indicators.
+     */
     #showDropGap(gap) {
         for (const row of this.#rows) {
             row.remove_css_class('drop-above');
@@ -365,12 +474,26 @@ class SensorsEditor {
         }
     }
 
+    /**
+     * Returns the destination index for a dragged row, or -1 when the drop would not move it.
+     *
+     * @param {Adw.ExpanderRow} dragged - The row being dragged.
+     * @param {number} gap - The gap the row was dropped on.
+     * @returns {number} - The index to move the row to, or -1 when it stays put.
+     */
     #dropIndex(dragged, gap) {
         const from = this.#rows.indexOf(dragged);
         const to = from < gap ? gap - 1 : gap;
         return from < 0 || from === to ? -1 : to;
     }
 
+    /**
+     * Moves a dragged sensor to a new index and rebuilds the rows after the drop finishes.
+     *
+     * @param {Adw.ExpanderRow} dragged - The row being dragged.
+     * @param {number} to - The destination index, or -1 to leave the order unchanged.
+     * @returns {boolean} - True when the sensor was moved.
+     */
     #moveRow(dragged, to) {
         if (to < 0) return false;
         const [sensor] = this.#sensors.splice(this.#rows.indexOf(dragged), 1);
@@ -384,6 +507,12 @@ class SensorsEditor {
         return true;
     }
 
+    /**
+     * Builds the button that removes a sensor and rebuilds the list.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor to remove.
+     * @returns {Gtk.Button} - The remove button.
+     */
     #buildRemoveButton(sensor) {
         const button = new Gtk.Button({
             icon_name: 'user-trash-symbolic',
@@ -399,8 +528,19 @@ class SensorsEditor {
         return button;
     }
 
+    /**
+     * Builds the row that edits the short label shown in the top bar.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose label is edited.
+     * @param {Adw.ExpanderRow} expander - The row whose summary is updated after a save.
+     * @returns {Adw.EntryRow} - The label row.
+     */
     #buildLabelRow(sensor, expander) {
-        const row = new Adw.EntryRow({title: 'Label in top bar, such as Work', text: sensor.label, show_apply_button: true});
+        const row = new Adw.EntryRow({
+            title: 'Label in top bar, such as Work',
+            text: sensor.label,
+            show_apply_button: true
+        });
         row.connect('apply', () => {
             sensor.label = row.text.trim();
             this.#save();
@@ -409,6 +549,13 @@ class SensorsEditor {
         return row;
     }
 
+    /**
+     * Builds the row that chooses how the sensor is shown in the top bar.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose display mode is edited.
+     * @param {Adw.ExpanderRow} expander - The row whose summary is updated after a save.
+     * @returns {Adw.ComboRow} - The display mode row.
+     */
     #buildDisplayRow(sensor, expander) {
         const row = new Adw.ComboRow({
             title: 'Show',
@@ -423,6 +570,12 @@ class SensorsEditor {
         return row;
     }
 
+    /**
+     * Builds the row that chooses the rate unit, then rebuilds the thresholds in that unit.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The rate sensor whose unit is edited.
+     * @returns {Adw.ComboRow} - The units row.
+     */
     #buildUnitRow(sensor) {
         const row = new Adw.ComboRow({
             title: 'Units',
@@ -443,6 +596,13 @@ class SensorsEditor {
         return row;
     }
 
+    /**
+     * Builds the row that chooses decimal places and refreshes the display-mode labels when they change.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose decimals are edited.
+     * @param {Adw.ComboRow|null} displayRow - The display mode row to refresh, or null when the sensor has none.
+     * @returns {Adw.SpinRow} - The decimal places row.
+     */
     #buildDecimalsRow(sensor, displayRow) {
         const row = Adw.SpinRow.new_with_range(0, MAX_DECIMALS, 1);
         row.set({
@@ -462,10 +622,26 @@ class SensorsEditor {
         return row;
     }
 
+    /**
+     * Returns the display-mode labels for a sensor, including an example in its unit and decimal places.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose labels are built.
+     * @returns {string[]} - One label per display mode.
+     */
     #displayModeLabels(sensor) {
         return DISPLAY_MODES.map(([mode]) => displayModeLabel(sensor.kind, mode, sensor.decimals, sensor.unit));
     }
 
+    /**
+     * Builds a threshold row with one spin button per unit the threshold can be edited in.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose threshold is edited.
+     * @param {string} key - The threshold to edit: warning or critical.
+     * @param {string} title - The row title.
+     * @param {number} total - The resource maximum used to convert between percentage and absolute units.
+     * @param {Adw.ExpanderRow} expander - The row whose summary is updated after a save.
+     * @returns {Adw.ActionRow} - The threshold row.
+     */
     #buildThresholdRow(sensor, key, title, total, expander) {
         const row = new Adw.ActionRow({title});
         const views = this.#thresholdViews(sensor, total).map(view => {
@@ -475,7 +651,8 @@ class SensorsEditor {
             return {...view, spin};
         });
         this.#showThreshold(views, sensor[key]);
-        // Re-parsing the rounded text on focus-out reports the displayed value; ignore it so the pinned value does not drift.
+        // Re-parsing the rounded text on focus-out reports the displayed value; ignore it so the pinned value
+        // does not drift.
         for (const {spin, toView, toStored, digits} of views) {
             spin.connect('value-changed', () => {
                 if (!this.#isSyncing && !this.#isShownValue(spin.value, toView(sensor[key]), digits)) {
@@ -486,11 +663,20 @@ class SensorsEditor {
         return row;
     }
 
+    /**
+     * Returns the units a threshold can be edited in, with the conversions to and from the stored value.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose threshold units are chosen.
+     * @param {number} total - The resource maximum, or 0 when it is unknown.
+     * @returns {Object[]} - The threshold views, each with a unit, range and conversion functions.
+     */
     #thresholdViews(sensor, total) {
         const same = value => value;
         const family = sensorFamily(sensor.kind);
         if (family === 'rate') return this.#rateViews(sensor, total);
-        if (family === 'temperature') return [{unit: '°C', upper: 150, step: 1, digits: 1, toView: same, toStored: same}];
+        if (family === 'temperature') {
+            return [{unit: '°C', upper: 150, step: 1, digits: 1, toView: same, toStored: same}];
+        }
         const percent = {unit: '%', upper: 100, step: 1, digits: 1, toView: same, toStored: same};
         const [unit, bytes] = isBinarySize(sensor.kind) ? ['GiB', GIB] : ['GB', GB];
         const size = {
@@ -504,6 +690,13 @@ class SensorsEditor {
         return family === 'size' && total > 0 ? [percent, size] : [percent];
     }
 
+    /**
+     * Returns the rate and percentage views for a rate sensor's threshold.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The rate sensor.
+     * @param {number} total - The link speed or maximum rate, or 0 when it is unknown.
+     * @returns {Object[]} - The rate view, plus the percentage view when the maximum is known.
+     */
     #rateViews(sensor, total) {
         const [unit, factor] = thresholdUnit(sensor);
         // A threshold saved above a since-renegotiated link speed stays visible rather than clamped.
@@ -528,6 +721,14 @@ class SensorsEditor {
         return total > 0 ? [rate, percent] : [rate];
     }
 
+    /**
+     * Builds a spin button for a threshold view.
+     *
+     * @param {number} upper - The largest value the button accepts.
+     * @param {number} step - The increment of each step.
+     * @param {number} digits - Decimal places shown.
+     * @returns {Gtk.SpinButton} - The spin button.
+     */
     #buildSpinButton(upper, step, digits) {
         return new Gtk.SpinButton({
             adjustment: new Gtk.Adjustment({lower: 0, upper, step_increment: step, page_increment: step * 10}),
@@ -537,11 +738,27 @@ class SensorsEditor {
         });
     }
 
-    // Any value within half a displayed step is what the field shows, however GTK rounded the text.
+    /**
+     * Tells whether a spin value is the rounded text already shown for the stored threshold.
+     *
+     * @param {number} value - The value reported by the spin button.
+     * @param {number} stored - The stored threshold converted into the view's unit.
+     * @param {number} digits - Decimal places shown by the spin button.
+     * @returns {boolean} - True when the value matches the displayed rounding of the stored threshold.
+     */
     #isShownValue(value, stored, digits) {
         return Math.abs(value - stored) <= 0.5 * 10 ** -digits + 1e-9;
     }
 
+    /**
+     * Stores a threshold, keeping warning at or below critical, and updates the row summary.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor whose threshold changed.
+     * @param {string} key - The threshold that changed: warning or critical.
+     * @param {Adw.ExpanderRow} expander - The row whose summary is updated.
+     * @param {Object[]} views - The threshold views to keep in step.
+     * @param {number} value - The new threshold in the stored unit.
+     */
     #setThreshold(sensor, key, expander, views, value) {
         const ordered = key === 'warning' ? Math.min(value, sensor.critical) : Math.max(value, sensor.warning);
         sensor[key] = ordered;
@@ -550,6 +767,12 @@ class SensorsEditor {
         this.#updateSummary(sensor, expander);
     }
 
+    /**
+     * Writes a stored threshold into every spin button without treating the update as a user edit.
+     *
+     * @param {Object[]} views - The threshold views to update.
+     * @param {number} value - The stored threshold.
+     */
     #showThreshold(views, value) {
         this.#isSyncing = true;
         for (const {spin, toView} of views) {
@@ -558,11 +781,20 @@ class SensorsEditor {
         this.#isSyncing = false;
     }
 
+    /**
+     * Saves the current sensor list and remembers the JSON that was written.
+     */
     #save() {
         this.#savedJson = JSON.stringify(this.#sensors);
         saveSensors(this.#settings, this.#sensors);
     }
 
+    /**
+     * Updates a sensor row's subtitle from its label, display mode and thresholds.
+     *
+     * @param {import('./sensors.js').Sensor} sensor - The sensor the row shows.
+     * @param {Adw.ExpanderRow} row - The row whose subtitle is updated.
+     */
     #updateSummary(sensor, row) {
         const total = this.#resources.get(sensor.kind)?.total ?? 0;
         const [, mode] = DISPLAY_MODES.find(([value]) => value === displayModeOf(sensor, total)) ?? DISPLAY_MODES[0];
@@ -583,3 +815,13 @@ class SensorsEditor {
         return this.#group;
     }
 }
+
+/**
+ * A resource that can be added as a sensor, with the category, name and maximum used by the preferences.
+ *
+ * @typedef {Object} Resource
+ * @property {string} category - The add-menu section, such as Processor or Storage.
+ * @property {string} name - The readable resource name.
+ * @property {number} total - The maximum used for thresholds and display modes, or 0 when there is none.
+ */
+

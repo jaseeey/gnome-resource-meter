@@ -125,16 +125,97 @@ export function readCpuTemperature(hwmonPath = '/sys/class/hwmon') {
  * that fails is reported in errors without hiding the GPUs of the other source.
  *
  * @param {Gio.Cancellable|null} cancellable - Cancels the nvidia-smi query.
- * @returns {Promise<{gpus: GpuUsage[], errors: Error[]}>} - One entry per GPU with dedicated memory, and any read errors.
+ * @returns {Promise<{gpus: GpuUsage[], errors: Error[]}>} - One GPU entry with dedicated memory, plus read errors.
  */
 export async function readGpus(cancellable) {
-    const results = await Promise.allSettled([Promise.resolve().then(() => readAmdGpus()), readNvidiaGpus(cancellable)]);
+    const results = await Promise.allSettled([
+        Promise.resolve().then(() => readAmdGpus()),
+        readNvidiaGpus(cancellable)
+    ]);
     return {
         gpus: results.flatMap(result => result.status === 'fulfilled' ? result.value : []),
         errors: results
             .filter(result => result.status === 'rejected' && !isCancelled(result.reason))
             .map(result => result.reason)
     };
+}
+
+/**
+ * Reads VRAM usage, load and temperature of NVIDIA GPUs with nvidia-smi, returning nothing when the tool is not
+ * installed. Once the GPUs are known, it skips the query while every NVIDIA card is runtime-suspended, since it would
+ * wake them, and reports the last GPUs as idle with no temperature.
+ *
+ * @param {Gio.Cancellable|null} cancellable - Cancels the query.
+ * @returns {Promise<GpuUsage[]>} - One entry per NVIDIA GPU.
+ */
+export async function readNvidiaGpus(cancellable) {
+    if (!GLib.find_program_in_path('nvidia-smi')) {
+        return [];
+    }
+    if (lastNvidiaGpus.length > 0 && areNvidiaCardsSuspended()) {
+        return lastNvidiaGpus.map(gpu => ({...gpu, used: 0, load: 0, temperature: null}));
+    }
+    const process = Gio.Subprocess.new(
+        [
+            'nvidia-smi',
+            '--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu',
+            '--format=csv,noheader,nounits'
+        ],
+        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
+    );
+    const [stdout] = await process.communicate_utf8_async(null, cancellable);
+    if (!process.get_successful()) {
+        throw new Error(`nvidia-smi exited with status ${process.get_exit_status()}`);
+    }
+    lastNvidiaGpus = parseNvidiaCsv(stdout);
+    return lastNvidiaGpus;
+}
+
+/**
+ * Tells whether every NVIDIA card is runtime-suspended, so nvidia-smi would wake them.
+ *
+ * @param {string} [drmPath] - The DRM class directory to scan.
+ * @returns {boolean} - True when at least one NVIDIA card is present and all of them are suspended.
+ */
+export function areNvidiaCardsSuspended(drmPath = '/sys/class/drm') {
+    const statuses = listCards(drmPath)
+        .filter(card => readOptionalText(`${drmPath}/${card}/device/vendor`) === NVIDIA_VENDOR_ID)
+        .map(card => isRuntimeSuspended(`${drmPath}/${card}/device`));
+    return statuses.length > 0 && statuses.every(Boolean);
+}
+
+/**
+ * Parses nvidia-smi CSV output of index, name, used MiB, total MiB, load percentage and temperature, skipping rows it
+ * cannot read. A load or temperature the card does not report, such as [N/A], is null.
+ *
+ * @param {string} text - The nvidia-smi output.
+ * @returns {GpuUsage[]} - One entry per readable row.
+ */
+export function parseNvidiaCsv(text) {
+    const gpus = [];
+    for (const line of text.split('\n')) {
+        const fields = line.split(',');
+        if (fields.length < 6) {
+            continue;
+        }
+        const used = Number(fields.at(-4).trim());
+        const total = Number(fields.at(-3).trim());
+        if (Number.isFinite(used) && total > 0) {
+            gpus.push({
+                id: `nvidia-${fields[0].trim()}`,
+                name: fields.slice(1, -4).join(',').trim(),
+                used: used * MIB,
+                total: total * MIB,
+                load: toOptionalNumber(fields.at(-2).trim()),
+                temperature: toOptionalNumber(fields.at(-1).trim())
+            });
+        }
+    }
+    return gpus;
+}
+
+function isCancelled(err) {
+    return err instanceof GLib.Error && err.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
 }
 
 /**
@@ -183,6 +264,12 @@ export function readAmdGpus(drmPath = '/sys/class/drm') {
     return gpus;
 }
 
+function listCards(drmPath) {
+    return listNames(drmPath)
+        .filter(name => /^card\d+$/.test(name))
+        .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+}
+
 // Reading load or temperature wakes a runtime-suspended card, so a sleeping card is reported idle instead.
 function readAmdActivity(device) {
     if (isRuntimeSuspended(device)) return {load: 0, temperature: null};
@@ -193,40 +280,18 @@ function readAmdActivity(device) {
     };
 }
 
+function isRuntimeSuspended(device) {
+    return readOptionalText(`${device}/power/runtime_status`) === 'suspended';
+}
+
+function toOptionalNumber(text) {
+    const value = Number(text || NaN);
+    return Number.isFinite(value) ? value : null;
+}
+
 function readMillidegrees(path) {
     const value = Number(readOptionalText(path) || NaN);
     return Number.isFinite(value) ? value / 1000 : null;
-}
-
-/**
- * Reads VRAM usage, load and temperature of NVIDIA GPUs with nvidia-smi, returning nothing when the tool is not
- * installed. Once the GPUs are known, it skips the query while every NVIDIA card is runtime-suspended, since it would
- * wake them, and reports the last GPUs as idle with no temperature.
- *
- * @param {Gio.Cancellable|null} cancellable - Cancels the query.
- * @returns {Promise<GpuUsage[]>} - One entry per NVIDIA GPU.
- */
-export async function readNvidiaGpus(cancellable) {
-    if (!GLib.find_program_in_path('nvidia-smi')) {
-        return [];
-    }
-    if (lastNvidiaGpus.length > 0 && areNvidiaCardsSuspended()) {
-        return lastNvidiaGpus.map(gpu => ({...gpu, used: 0, load: 0, temperature: null}));
-    }
-    const process = Gio.Subprocess.new(
-        [
-            'nvidia-smi',
-            '--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu',
-            '--format=csv,noheader,nounits'
-        ],
-        Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE
-    );
-    const [stdout] = await process.communicate_utf8_async(null, cancellable);
-    if (!process.get_successful()) {
-        throw new Error(`nvidia-smi exited with status ${process.get_exit_status()}`);
-    }
-    lastNvidiaGpus = parseNvidiaCsv(stdout);
-    return lastNvidiaGpus;
 }
 
 /**
@@ -256,6 +321,12 @@ export function listNvidiaGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/d
     return gpus;
 }
 
+function listOptionalCards(drmPath) {
+    return listOptionalNames(drmPath)
+        .filter(name => /^card\d+$/.test(name))
+        .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+}
+
 function readNvidiaInformation(device, nvidiaPath) {
     const slot = nvidiaPciSlot(device);
     const text = slot ? readOptionalText(`${nvidiaPath}/${slot}/information`) : '';
@@ -275,74 +346,6 @@ function nvidiaPciSlot(device) {
     } catch {
         return '';
     }
-}
-
-function listOptionalCards(drmPath) {
-    return listOptionalNames(drmPath)
-        .filter(name => /^card\d+$/.test(name))
-        .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
-}
-
-/**
- * Tells whether every NVIDIA card is runtime-suspended, so nvidia-smi would wake them.
- *
- * @param {string} [drmPath] - The DRM class directory to scan.
- * @returns {boolean} - True when at least one NVIDIA card is present and all of them are suspended.
- */
-export function areNvidiaCardsSuspended(drmPath = '/sys/class/drm') {
-    const statuses = listCards(drmPath)
-        .filter(card => readOptionalText(`${drmPath}/${card}/device/vendor`) === NVIDIA_VENDOR_ID)
-        .map(card => isRuntimeSuspended(`${drmPath}/${card}/device`));
-    return statuses.length > 0 && statuses.every(Boolean);
-}
-
-function listCards(drmPath) {
-    return listNames(drmPath)
-        .filter(name => /^card\d+$/.test(name))
-        .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
-}
-
-function isRuntimeSuspended(device) {
-    return readOptionalText(`${device}/power/runtime_status`) === 'suspended';
-}
-
-/**
- * Parses nvidia-smi CSV output of index, name, used MiB, total MiB, load percentage and temperature, skipping rows it
- * cannot read. A load or temperature the card does not report, such as [N/A], is null.
- *
- * @param {string} text - The nvidia-smi output.
- * @returns {GpuUsage[]} - One entry per readable row.
- */
-export function parseNvidiaCsv(text) {
-    const gpus = [];
-    for (const line of text.split('\n')) {
-        const fields = line.split(',');
-        if (fields.length < 6) {
-            continue;
-        }
-        const used = Number(fields.at(-4).trim());
-        const total = Number(fields.at(-3).trim());
-        if (Number.isFinite(used) && total > 0) {
-            gpus.push({
-                id: `nvidia-${fields[0].trim()}`,
-                name: fields.slice(1, -4).join(',').trim(),
-                used: used * MIB,
-                total: total * MIB,
-                load: toOptionalNumber(fields.at(-2).trim()),
-                temperature: toOptionalNumber(fields.at(-1).trim())
-            });
-        }
-    }
-    return gpus;
-}
-
-function toOptionalNumber(text) {
-    const value = Number(text || NaN);
-    return Number.isFinite(value) ? value : null;
-}
-
-function isCancelled(err) {
-    return err instanceof GLib.Error && err.matches(Gio.IOErrorEnum, Gio.IOErrorEnum.CANCELLED);
 }
 
 /**
@@ -516,8 +519,8 @@ export function listMounts() {
 }
 
 /**
- * Parses a mount table, keeping the first mount point of each block device and skipping loop devices, so bind mounts and
- * snaps do not appear twice or at all.
+ * Parses a mount table, keeping the first mount point of each block device and skipping loop devices, so bind
+ * mounts and snaps do not appear twice or at all.
  *
  * @param {string} text - The contents of /proc/self/mounts.
  * @returns {Mount[]} - The mounts in mount order.
@@ -594,13 +597,13 @@ function scaleSize(bytes, decimals, {base, step, units}) {
 }
 
 /**
- * Formats a rate for the top bar in bits (Kbps, Mbps or Gbps) or bytes (KB/s, MB/s or GB/s), either scaling each value to
- * the largest unit it reaches, such as 12% (123Mbps/1Gbps), or in one fixed unit, such as 12% (123/1000Mbps). Without a
- * maximum it shows only the rate, such as 123Mbps.
+ * Formats a rate for the top bar in bits (Kbps, Mbps or Gbps) or bytes (KB/s, MB/s or GB/s), either scaling each
+ * value to the largest unit it reaches, such as 12% (123Mbps/1Gbps), or in one fixed unit, such as
+ * 12% (123/1000Mbps). Without a maximum it shows only the rate, such as 123Mbps.
  *
  * @param {Usage} rate - The current rate and the maximum in bits per second, with a maximum of 0 when it is unknown.
  * @param {string} mode - One of percent, value, size or both.
- * @param {number} [decimals] - Decimal places, at least one below 10 when scaling automatically; trailing zeros are dropped.
+ * @param {number} [decimals] - Decimal places, at least one below 10 when scaling automatically; zeros are dropped.
  * @param {string} [unit] - Bits or bytes to scale automatically, or a fixed unit from FIXED_RATE_UNITS such as Mbps.
  * @returns {string} - The label text.
  */
@@ -632,6 +635,16 @@ function roundRate(value, decimals) {
 }
 
 /**
+ * Returns the used fraction of a reading, treating an empty total as unused.
+ *
+ * @param {Usage} usage - Used and total bytes.
+ * @returns {number} - Utilization in the range 0 to 1.
+ */
+export function ratio(usage) {
+    return usage.total > 0 ? Math.min(Math.max(usage.used / usage.total, 0), 1) : 0;
+}
+
+/**
  * Formats a temperature for the top bar, such as 62°C.
  *
  * @param {number} celsius - The temperature in degrees Celsius.
@@ -640,16 +653,6 @@ function roundRate(value, decimals) {
  */
 export function formatTemperature(celsius, decimals = 0) {
     return `${Number(celsius.toFixed(decimals))}°C`;
-}
-
-/**
- * Returns the used fraction of a reading, treating an empty total as unused.
- *
- * @param {Usage} usage - Used and total bytes.
- * @returns {number} - Utilization in the range 0 to 1.
- */
-export function ratio(usage) {
-    return usage.total > 0 ? Math.min(Math.max(usage.used / usage.total, 0), 1) : 0;
 }
 
 /**
@@ -701,7 +704,8 @@ function listOptionalNames(path) {
 
 function listNames(path) {
     const names = [];
-    const enumerator = Gio.File.new_for_path(path).enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+    const enumerator = Gio.File.new_for_path(path)
+        .enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
     for (let info = enumerator.next_file(null); info; info = enumerator.next_file(null)) {
         names.push(info.get_name());
     }
@@ -713,11 +717,13 @@ function listNames(path) {
  * A reading measured against a limit, shared by every sensor family.
  *
  * @typedef {Object} Usage
- * @property {number} used - Used bytes, a percentage over a total of 100, degrees Celsius, or a rate in the stored unit.
+ * @property {number} used - Used bytes, a percentage of 100, degrees Celsius, or a rate in the stored unit.
  * @property {number} total - Total bytes, 100 for percentages, the maximum rate, or 0 when there is no maximum.
  */
 
 /**
+ * VRAM usage, load and temperature of one GPU.
+ *
  * @typedef {Object} GpuUsage
  * @property {string} id - A stable identifier such as nvidia-0 or amd-card1.
  * @property {string} name - The GPU model name.
@@ -728,19 +734,26 @@ function listNames(path) {
  */
 
 /**
+ * Byte counters for one network interface since it came up.
+ *
  * @typedef {Object} NetCounters
  * @property {number} rx - Bytes received since the interface came up.
  * @property {number} tx - Bytes transmitted since the interface came up.
  */
 
 /**
+ * Byte counters for one block device since boot.
+ *
  * @typedef {Object} DiskCounters
  * @property {number} read - Bytes read since boot.
  * @property {number} write - Bytes written since boot.
  */
 
 /**
+ * A mounted filesystem backed by a block device.
+ *
  * @typedef {Object} Mount
  * @property {string} device - The block device, such as /dev/nvme0n1p3.
  * @property {string} mount - The mount point, such as /home.
  */
+

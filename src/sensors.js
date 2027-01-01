@@ -106,7 +106,7 @@ function normalizeSensor(entry) {
 
 /**
  * Creates a sensor with default thresholds: 80 and 95 degrees for temperatures, and otherwise 75% and 90% of the
- * resource, which for rate sensors is the maximum rate (the link speed for network sensors), or 1000 when it is unknown.
+ * resource, which for rate sensors is the maximum rate (the link speed for network sensors), or 1000 when unknown.
  *
  * @param {string} kind - The resource, such as memory or net-down:enp7s0.
  * @param {number} [maximum] - The maximum rate of a rate sensor in its stored unit, 0 when unknown.
@@ -217,7 +217,9 @@ export function formatSensor(sensor, reading) {
     if (family === 'temperature') return formatTemperature(reading.used, decimals);
     if (family === 'rate') {
         const bits = isNetKind(kind) ? NET_BITS_PER_UNIT : DISK_BITS_PER_UNIT;
-        return formatRate({used: reading.used * bits, total: reading.total * bits}, sensor.display, decimals, sensor.unit);
+        return formatRate(
+            {used: reading.used * bits, total: reading.total * bits}, sensor.display, decimals, sensor.unit
+        );
     }
     return formatUsage(reading, displayModeOf(sensor, reading.total), decimals, isBinarySize(kind));
 }
@@ -279,7 +281,7 @@ export function hasDecimals(kind) {
  * automatically, with the factor that converts the stored thresholds (Mbps for networks, MB/s for disks) into it.
  *
  * @param {Sensor} sensor - The rate sensor.
- * @returns {Array} - The unit, such as Gbps, and the factor from the stored unit to it.
+ * @returns {[string, number]} - The unit, such as Gbps, and the factor from the stored unit to it.
  */
 export function thresholdUnit(sensor) {
     const automatic = sensor.unit === 'bytes' ? 'MB/s' : 'Mbps';
@@ -303,7 +305,7 @@ export function sensorIcon(kind) {
  * known, such as Disk (/home on sda1), so several disks can be told apart.
  *
  * @param {string} kind - The resource, such as cpu or gpu:nvidia-0.
- * @param {Map<string, string>} names - GPU models keyed by gpu:ID, and partitions from storageNames keyed by disk:MOUNT.
+ * @param {Map<string, string>} names - GPU models keyed by gpu:ID, and partitions keyed by disk:MOUNT.
  * @returns {string} - The name to show.
  */
 export function sensorName(kind, names) {
@@ -376,6 +378,8 @@ function kindType(kind) {
 }
 
 /**
+ * A configured top-bar sensor, including how it is shown and when it turns orange or red.
+ *
  * @typedef {Object} Sensor
  * @property {string} kind - The resource: cpu, memory, swap, cpu-temp, gpu:ID, gpu-load:ID, gpu-temp:ID, disk:MOUNT,
  *     disk-read:DISK, disk-write:DISK, net-down:INTERFACE or net-up:INTERFACE.
@@ -383,6 +387,8 @@ function kindType(kind) {
  * @property {number} warning - Where the sensor turns orange: a percentage, degrees Celsius, or the stored rate unit.
  * @property {number} critical - Where the sensor turns red: a percentage, degrees Celsius, or the stored rate unit.
  * @property {number} decimals - Decimal places shown for sizes, rates and temperatures, from 0 to 2.
- * @property {string} unit - How a rate sensor shows its rate: bits or bytes scaled automatically, or a fixed unit such as Mbps.
+ * @property {string} unit - How a rate sensor shows its rate: bits or bytes scaled automatically, or a fixed unit
+ *     such as Mbps.
  * @property {string} label - A short name shown in square brackets before the value in the top bar, or empty for none.
  */
+
