@@ -5,20 +5,26 @@ sensor gets its own icon and value, which turns orange at a warning threshold an
 resource stands out at a glance.
 
 Clicking the indicator opens a menu that lists every sensor with its full reading, such as `RAM 95% (30.3/31.8GiB)`,
-with shortcuts to GNOME System Monitor and the extension's preferences.
+with shortcuts to GNOME System Monitor and the extension's preferences. A sensor with no reading yet shows
+`Unavailable` in the menu.
 
 ## Features
 
 * **Processor**: CPU usage and CPU package temperature
 * **Memory**: RAM and swap usage
-* **Graphics**: VRAM usage, load and temperature for each NVIDIA or AMD GPU
+* **Graphics**: VRAM usage for each NVIDIA or AMD GPU, plus load and temperature when the GPU reports them
 * **Storage**: space used on each mounted drive, and the read and write rates of each physical disk
 * **Network**: download and upload rates for each physical network interface
 * Per-sensor thresholds, display format, units, decimal places and an optional label
 * Averaging and a switch-back margin to stop values and colours from flickering
 * A choice of where the indicator sits in the top bar
 
-Every sensor is optional and can be added more than once, for example to watch two drives or two GPUs side by side.
+A new install shows CPU, RAM and swap. Every sensor is optional and can be added more than once, for example to watch
+two drives or two GPUs side by side.
+
+CPU usage and disk and network rates need two samples, so they appear after the first update interval. Memory, disk
+space and temperatures can show on the first reading. Until at least one sensor has a value, the top bar shows a
+processor icon.
 
 ## Requirements
 
@@ -28,7 +34,8 @@ Every sensor is optional and can be added more than once, for example to watch t
 * CPU temperature: one of the `coretemp` (Intel), `k10temp` or `zenpower` (AMD), or `cpu_thermal` (Arm) hwmon
   drivers
 
-Integrated Intel graphics share system RAM and have no VRAM of their own, so they are not listed.
+Integrated Intel graphics share system RAM and have no VRAM of their own, so they are not listed. Preferences can
+still name an NVIDIA card from the kernel when `nvidia-smi` is missing; reading that card needs `nvidia-smi`.
 
 ## Installation
 
@@ -67,41 +74,49 @@ Add sensors with the **+** button. They appear in the top bar in list order, and
 are named after the partition they live on, such as `Disk (/home on sda1)`, looking through LUKS and LVM layers to the
 physical partition.
 
-Each sensor has these settings:
+Sensors can have these settings. Preferences omit a setting that does not apply:
 
 | Setting            | What it does                                                                                       |
 |--------------------|----------------------------------------------------------------------------------------------------|
-| **Label**          | A short name shown in square brackets before the value, such as `[Work] 54%`                       |
+| **Label**          | A short name shown in square brackets before the value, such as `[Work] 54%`. Press Apply to save  |
 | **Show**           | A percentage (`95%`), the value (`30.3GiB`), value/max (`30.3/31.8GiB`) or both                    |
 | **Units**          | For rates: automatic bits (`Kbps` to `Gbps`), automatic bytes (`KB/s` to `GB/s`) or one fixed unit |
-| **Decimal places** | 0 to 2; sizes default to 1 and everything else to 0                                                |
-| **Warning**        | Where the value turns orange: 75% by default, or 80°C for temperatures                             |
-| **Critical**       | Where the value turns red: 90% by default, or 95°C for temperatures                                |
+| **Decimal places** | 0 to 2; sizes default to 1 and everything else to 0. Hidden for CPU usage and GPU load             |
+| **Warning**        | Where the value turns orange. See the defaults below                                               |
+| **Critical**       | Where the value turns red. See the defaults below                                                  |
 
 CPU usage and GPU load are always shown as percentages, and temperatures and disk rates always as values. Network
-sensors without a link speed, such as Wi-Fi, are always shown as the rate, and preferences omit the Show setting for
-them. Percentages are whole numbers.
+sensors without a link speed, such as Wi-Fi or a disconnected interface, are always shown as the rate. Preferences
+omit Show for those sensors, and for CPU usage, GPU load, temperatures and disk rates. Percentages are whole numbers.
+
+Default thresholds:
+
+* Usage and sizes: warning 75%, critical 90%
+* Temperatures: warning 80°C, critical 95°C
+* Rates: 75% and 90% of the maximum rate. For a network sensor that is the link speed. When the maximum is unknown,
+  the defaults are 750 and 900 in the stored unit (Mbps for network, MB/s for disk)
 
 Size thresholds can be entered as a percentage or as a size, and the two stay in step. Warning stays at or below
 critical. Rate thresholds use the sensor's fixed unit, or Mbps (network) or MB/s (disk) when the unit is automatic.
-Network thresholds are a share of the interface's link speed; Wi-Fi does not report one, so Wi-Fi sensors show only
-the rate and take their thresholds as a rate.
+When a network interface reports a link speed, its thresholds can also be entered as a percentage of that speed.
+When the link speed is unknown, the sensor shows only the rate and takes its thresholds as a rate.
 
 ### General
 
-| Setting                 | What it does                                                                           | Default |
-|-------------------------|----------------------------------------------------------------------------------------|---------|
-| **Update interval**     | Seconds between readings, from 1 to 10                                                 | 2       |
-| **Average over**        | Readings averaged before a value is shown, from 1 to 10, to smooth out spikes          | 1       |
-| **Switch-back margin**  | How far below a threshold, as a percentage of it, a value must fall to lose its colour | 5%      |
-| **Top-bar area**        | The left, centre or right of the top bar                                               | Right   |
-| **Position in top bar** | The order among the other icons in that area, where 0 is first                         | 0       |
+| Setting                 | What it does                                                                                         | Default |
+|-------------------------|------------------------------------------------------------------------------------------------------|---------|
+| **Update interval**     | Seconds between readings, from 1 to 10                                                               | 2       |
+| **Average over**        | Readings averaged before a value is shown, from 1 to 10, to smooth out spikes                        | 1       |
+| **Switch-back margin**  | How far below a threshold, as a percentage of it, a value must fall to lose its colour, from 0 to 20 | 5%      |
+| **Top-bar area**        | The left, centre or right of the top bar                                                             | Right   |
+| **Position in top bar** | The order among the other icons in that area, from 0 to 20, where 0 is first                         | 0       |
 
 ### Units
 
 RAM, swap and VRAM are shown in binary units (GiB, 2^30 bytes), as memory is sized and GNOME System Monitor reports it,
 so a 32GB graphics card shows as 32GiB. Drives are shown in decimal units (GB, 10^9 bytes), as they are sold and as
-Files reports them. Sizes move up to TiB from 1024GiB and to TB from 1000GB.
+Files reports them. The larger unit takes over once the rounded value reaches 1000GB or 1024GiB, so 999.96GB with one
+decimal place shows as 1TB.
 
 ## How it works
 
@@ -113,14 +128,20 @@ The extension reads everything locally and makes no network requests:
 * CPU temperature from hwmon in `/sys/class/hwmon`
 * NVIDIA GPUs from `nvidia-smi`, and AMD GPUs (including their temperature) from `/sys/class/drm`
 
-`nvidia-smi` runs while a GPU sensor is configured, and when a GPU sensor is added in preferences. Preferences list
-GPUs from the kernel so opening them does not probe NVIDIA cards. While every NVIDIA card is runtime-suspended, as on
-hybrid-graphics laptops, `nvidia-smi` is skipped so the GPU is not woken, and the card shows as idle. Suspended AMD
-GPUs are skipped in the same way. A GPU that cannot be read drops out of the top bar and returns once reads succeed.
+`nvidia-smi` runs while a GPU sensor is configured, and when a GPU sensor is added in preferences. Opening preferences
+lists GPUs from the kernel, and runs `nvidia-smi` only when a GPU sensor is already configured and the cards are
+awake, or when a GPU sensor is being added. Once the NVIDIA GPUs are known, `nvidia-smi` is skipped while every NVIDIA
+card is runtime-suspended, as on hybrid-graphics laptops, so the GPU is not woken. The card then shows 0 VRAM and 0
+load, and its temperature is left out. A suspended AMD GPU still reports VRAM; load is shown as 0 and temperature is
+left out. A GPU that cannot be read drops out of the top bar and returns once reads succeed.
 
 ## Troubleshooting
 
 * **A sensor is missing from the + menu**: the hardware or driver it needs was not found; see
+  [Requirements](#requirements). Load and temperature appear only when the GPU reports them.
+* **CPU, disk rate or network sensors are missing just after enabling**: they appear after the first update interval,
+  once a second sample exists.
+* **An NVIDIA sensor is listed but stays unavailable**: `nvidia-smi` is missing or failed; see
   [Requirements](#requirements).
 * **The indicator does not appear after installing**: log out and back in, then check that the extension is turned
   on with `gnome-extensions info resource-monitor@jasey.io`.
@@ -138,11 +159,11 @@ make install  # build and install for the current user
 make clean    # remove build output
 ```
 
-The tests need `gjs` and `glib-compile-schemas`. They cover the parsers, formatting and settings using fixture files,
-plus a few smoke checks against the live `/proc` files.
+The tests need `gjs` and `glib-compile-schemas`. They cover the parsers, formatting and settings with sample data in
+`tests/sampler.test.js` and temporary directories, plus a few smoke checks against the live `/proc` files.
 
-To try changes without logging out, run a separate GNOME Shell in a window. Each run is a fresh session that loads the
-installed code:
+To try changes without logging out, run `make install`, then start a separate GNOME Shell in a window. Each run is a
+fresh session that loads the installed code:
 
 ```sh
 dbus-run-session gnome-shell --devkit --wayland
@@ -155,6 +176,9 @@ Source layout:
 * `src/sampler.js`: reading and formatting system data
 * `src/sensors.js`: sensor definitions, settings and display rules
 * `src/schemas/`: the GSettings schema
+* `src/metadata.json`: the extension UUID, Shell versions and settings schema
+* `src/stylesheet.css` and `src/stylesheet-light.css`: top-bar and menu colours
+* `src/icons/`: symbolic icons and their CC0 licence files
 
 Bug reports and pull requests are welcome at
 [github.com/jaseeey/gnome-resource-monitor](https://github.com/jaseeey/gnome-resource-monitor/issues).
