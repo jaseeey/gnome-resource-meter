@@ -95,12 +95,25 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
      * @returns {Promise<Map<string, Resource>>} - Detected resources keyed by sensor kind.
      */
     async #readResources(settings, shouldProbeNvidia = false) {
-        const {memory, swap} = readMemory();
+        const {memory, swap} = await readMemory();
         const gpus = await this.#readGpus(settings, shouldProbeNvidia);
-        const names = new Map([...gpus.map(gpu => [`gpu:${gpu.id}`, gpu.name]), ...storageNames()]);
+        const names = new Map([...gpus.map(gpu => [`gpu:${gpu.id}`, gpu.name]), ...await storageNames()]);
+        const mounts = [];
+        for (const {mount} of await listMounts()) {
+            mounts.push(['Storage', `disk:${mount}`, (await readDiskUsage(mount))?.total ?? 0]);
+        }
+        const disks = (await listDisks()).flatMap(disk => [
+            ['Storage', `disk-read:${disk}`, 0],
+            ['Storage', `disk-write:${disk}`, 0]
+        ]);
+        const networks = [];
+        for (const name of await listNetworkInterfaces()) {
+            const speed = await readLinkSpeed(name);
+            networks.push(['Network', `net-down:${name}`, speed], ['Network', `net-up:${name}`, speed]);
+        }
         const resources = [
             ['Processor', 'cpu', 0],
-            ...(readCpuTemperature() === null ? [] : [['Processor', 'cpu-temp', 0]]),
+            ...(await readCpuTemperature() === null ? [] : [['Processor', 'cpu-temp', 0]]),
             ['Memory', 'memory', memory.total],
             ['Memory', 'swap', swap.total],
             ...gpus.flatMap(gpu => [
@@ -108,12 +121,9 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
                 ...(gpu.load === null ? [] : [['Graphics', `gpu-load:${gpu.id}`, 100]]),
                 ...(gpu.temperature === null ? [] : [['Graphics', `gpu-temp:${gpu.id}`, 0]])
             ]),
-            ...listMounts().map(({mount}) => ['Storage', `disk:${mount}`, readDiskUsage(mount)?.total ?? 0]),
-            ...listDisks().flatMap(disk => [['Storage', `disk-read:${disk}`, 0], ['Storage', `disk-write:${disk}`, 0]]),
-            ...listNetworkInterfaces().flatMap(name => {
-                const speed = readLinkSpeed(name);
-                return [['Network', `net-down:${name}`, speed], ['Network', `net-up:${name}`, speed]];
-            })
+            ...mounts,
+            ...disks,
+            ...networks
         ];
         return new Map(resources.map(([category, kind, total]) => [
             kind, {category, name: sensorName(kind, names), total}
@@ -131,12 +141,12 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
     async #readGpus(settings, shouldProbeNvidia) {
         const hasGpuSensor = loadSensors(settings).some(sensor => isGpuKind(sensor.kind));
         // Opening preferences must not run nvidia-smi unless a GPU sensor is already configured or one is being added.
-        const shouldProbe = shouldProbeNvidia || (hasGpuSensor && !areNvidiaCardsSuspended());
+        const shouldProbe = shouldProbeNvidia || (hasGpuSensor && !await areNvidiaCardsSuspended());
         if (!shouldProbe) {
             return listGpus();
         }
         const {gpus} = await readGpus(null);
-        return gpus.length > 0 ? gpus : listGpus();
+        return gpus.length > 0 ? gpus : await listGpus();
     }
 
     /**

@@ -111,6 +111,7 @@ class Indicator extends PanelMenu.Button {
     #diskRates = new Map();
     #timerId = 0;
     #cancellable = new Gio.Cancellable();
+    #isUpdating = false;
     #isReadingGpus = false;
     #lastGpuError = '';
     /**
@@ -131,11 +132,9 @@ class Indicator extends PanelMenu.Button {
         this.#box.add_child(this.#placeholder);
         this.add_child(this.#box);
         this.#buildMenu();
-        this.#buildSections();
         this.#settings.connectObject('changed', (_settings, key) => this.#onSettingChanged(key), this);
         this.connect('destroy', () => this.#onDestroy());
-        this.#update();
-        this.#restartTimer();
+        this.#start();
     }
 
     /**
@@ -158,21 +157,49 @@ class Indicator extends PanelMenu.Button {
     }
 
     /**
+     * Builds the sensor rows, takes the first sample and starts the polling timer.
+     *
+     * @returns {Promise<void>} - Resolves once the indicator is polling.
+     */
+    async #start() {
+        try {
+            await this.#buildSections();
+            if (this.#cancellable.is_cancelled()) return;
+            await this.#update();
+            if (this.#cancellable.is_cancelled()) return;
+            this.#restartTimer();
+        } catch (err) {
+            if (!this.#cancellable.is_cancelled()) {
+                throw err;
+            }
+        }
+    }
+
+    /**
      * Applies a settings change: restarts the timer, rebuilds the sensor rows, or redraws the current readings.
      *
      * @param {string} key - The settings key that changed.
+     * @returns {Promise<void>} - Resolves once the indicator matches the new settings.
      */
-    #onSettingChanged(key) {
-        if (key === 'update-interval') {
-            this.#restartTimer();
-        } else if (key === 'sensor-config' || key === 'sensors') {
-            this.#buildSections();
-            this.#dropUnusedReadings();
-            this.#applySamples();
-            this.#render();
-            this.#updateGpusIfNeeded();
-        } else if (key === 'average-samples' || key === 'switch-back-margin') {
-            this.#render();
+    async #onSettingChanged(key) {
+        try {
+            if (key === 'update-interval') {
+                this.#restartTimer();
+            } else if (key === 'sensor-config' || key === 'sensors') {
+                await this.#buildSections();
+                if (this.#cancellable.is_cancelled()) return;
+                this.#dropUnusedReadings();
+                await this.#applySamples();
+                if (this.#cancellable.is_cancelled()) return;
+                this.#render();
+                this.#updateGpusIfNeeded();
+            } else if (key === 'average-samples' || key === 'switch-back-margin') {
+                this.#render();
+            }
+        } catch (err) {
+            if (!this.#cancellable.is_cancelled()) {
+                throw err;
+            }
         }
     }
 
@@ -209,34 +236,52 @@ class Indicator extends PanelMenu.Button {
     /**
      * Samples CPU, memory, swap and rates, records the fresh non-GPU readings, redraws the indicator, and refreshes
      * GPUs when a GPU sensor is configured.
+     *
+     * @returns {Promise<void>} - Resolves once the non-GPU readings are drawn, or sooner when a sample is already running.
      */
-    #update() {
-        // The first sample has no earlier counters, so CPU and rates stay hidden and are not averaged.
-        const isFirstSample = this.#previousCpu === null;
-        const cpuTimes = readCpuTimes();
-        const cpu = cpuUsage(this.#previousCpu, cpuTimes);
-        this.#previousCpu = cpuTimes;
-        const {memory, swap} = readMemory();
-        this.#setReading('cpu', isFirstSample ? null : {used: cpu, total: 1});
-        this.#setReading('memory', memory);
-        this.#setReading('swap', swap);
-        this.#sampleCounters();
-        this.#applySamples();
-        if (!isFirstSample) {
-            this.#record(kind => !isGpuKind(kind));
+    async #update() {
+        if (this.#isUpdating) return;
+        this.#isUpdating = true;
+        try {
+            // The first sample has no earlier counters, so CPU and rates stay hidden and are not averaged.
+            const isFirstSample = this.#previousCpu === null;
+            const cpuTimes = await readCpuTimes(this.#cancellable);
+            if (this.#cancellable.is_cancelled()) return;
+            const cpu = cpuUsage(this.#previousCpu, cpuTimes);
+            this.#previousCpu = cpuTimes;
+            const {memory, swap} = await readMemory(this.#cancellable);
+            if (this.#cancellable.is_cancelled()) return;
+            this.#setReading('cpu', isFirstSample ? null : {used: cpu, total: 1});
+            this.#setReading('memory', memory);
+            this.#setReading('swap', swap);
+            await this.#sampleCounters();
+            if (this.#cancellable.is_cancelled()) return;
+            await this.#applySamples();
+            if (this.#cancellable.is_cancelled()) return;
+            if (!isFirstSample) {
+                this.#record(kind => !isGpuKind(kind));
+            }
+            this.#render();
+            this.#updateGpusIfNeeded();
+        } catch (err) {
+            if (!this.#cancellable.is_cancelled()) {
+                throw err;
+            }
+        } finally {
+            this.#isUpdating = false;
         }
-        this.#render();
-        this.#updateGpusIfNeeded();
     }
 
     /**
      * Reads network and disk counters and stores the rates since the previous sample.
+     *
+     * @returns {Promise<void>} - Resolves once the rates are stored.
      */
-    #sampleCounters() {
+    async #sampleCounters() {
         const now = GLib.get_monotonic_time();
         const seconds = (now - this.#previousTime) / GLib.USEC_PER_SEC;
-        const net = readNetCounters();
-        const disk = readDiskCounters();
+        const net = await readNetCounters(this.#cancellable);
+        const disk = await readDiskCounters(this.#cancellable);
         this.#netRates = netRates(this.#previousNet, net, seconds);
         this.#diskRates = diskRates(this.#previousDisk, disk, seconds);
         this.#hasRateSample = this.#previousNet !== null;
@@ -247,13 +292,15 @@ class Indicator extends PanelMenu.Button {
 
     /**
      * Rebuilds the top-bar sections and menu rows from the stored sensor configuration.
+     *
+     * @returns {Promise<void>} - Resolves once the rows are rebuilt.
      */
-    #buildSections() {
+    async #buildSections() {
         for (const {section} of this.#sensors) {
             section.destroy();
         }
         this.#menuSection.removeAll();
-        for (const [key, name] of storageNames()) {
+        for (const [key, name] of await storageNames(this.#cancellable)) {
             this.#names.set(key, name);
         }
         this.#sensors = loadSensors(this.#settings).map(sensor => {
@@ -268,25 +315,32 @@ class Indicator extends PanelMenu.Button {
 
     /**
      * Applies the latest non-GPU samples to the configured sensors, hiding a sensor whose reading is not yet available.
+     *
+     * @returns {Promise<void>} - Resolves once the readings are applied.
      */
-    #applySamples() {
+    async #applySamples() {
         const hasDiskSensor = this.#sensors.some(({sensor}) => sensor.kind.startsWith('disk:'));
-        const mountPoints = hasDiskSensor ? readMountPoints() : null;
+        const mountPoints = hasDiskSensor ? await readMountPoints(this.#cancellable) : null;
         for (const {sensor: {kind}} of this.#sensors) {
             const target = kindTarget(kind);
             if (isNetKind(kind)) {
                 const rate = this.#hasRateSample ? this.#netRates.get(target) : null;
                 const used = kind.startsWith('net-down:') ? rate?.down : rate?.up;
-                this.#setReading(kind, rate ? {used, total: readLinkSpeed(target)} : null);
+                if (rate) {
+                    const total = await readLinkSpeed(target, '/sys/class/net', this.#cancellable);
+                    this.#setReading(kind, {used, total});
+                } else {
+                    this.#setReading(kind, null);
+                }
             } else if (kind.startsWith('disk-')) {
                 const rate = this.#hasRateSample ? this.#diskRates.get(target) : null;
                 const used = kind.startsWith('disk-read:') ? rate?.read : rate?.write;
                 this.#setReading(kind, rate ? {used, total: 0} : null);
             } else if (kind.startsWith('disk:')) {
                 // An unmounted mount point is a plain directory, which would report its parent filesystem.
-                this.#setReading(kind, mountPoints.has(target) ? readDiskUsage(target) : null);
+                this.#setReading(kind, mountPoints.has(target) ? await readDiskUsage(target, this.#cancellable) : null);
             } else if (kind === 'cpu-temp') {
-                const temperature = readCpuTemperature();
+                const temperature = await readCpuTemperature('/sys/class/hwmon', this.#cancellable);
                 this.#setReading(kind, temperature === null ? null : {used: temperature, total: 0});
             }
         }

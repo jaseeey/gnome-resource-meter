@@ -67,9 +67,9 @@ function check(name, actual, expected) {
     print(`${isEqual ? 'ok  ' : 'FAIL'} ${name}${detail}`);
 }
 
-function describe(name, body) {
+async function describe(name, body) {
     print(`\n${name}`);
-    body();
+    await body();
 }
 
 function at(percent) {
@@ -88,9 +88,9 @@ function newSettings() {
     return new Gio.Settings({settings_schema: schema, backend: Gio.memory_settings_backend_new()});
 }
 
-describe('ResourceMonitor', () => {
+await describe('ResourceMonitor', async () => {
 
-    describe('cpuUsage', () => {
+    await describe('cpuUsage', async () => {
 
         check('is 0 without a previous sample', cpuUsage(null, [1, 0, 1, 1]), 0);
 
@@ -99,13 +99,13 @@ describe('ResourceMonitor', () => {
         check('handles no elapsed time', cpuUsage([1, 1, 1, 1], [1, 1, 1, 1]), 0);
     });
 
-    describe('parseCpuTimes', () => {
+    await describe('parseCpuTimes', async () => {
 
         check('drops guest counters', parseCpuTimes('cpu  10 0 10 70 10 0 0 0 5 5\ncpu0 1 1 1 1\n'),
             [10, 0, 10, 70, 10, 0, 0, 0]);
     });
 
-    describe('parseMeminfo', () => {
+    await describe('parseMeminfo', async () => {
 
         check('uses MemAvailable',
             parseMeminfo(
@@ -120,7 +120,7 @@ describe('ResourceMonitor', () => {
             {used: 0, total: 0});
     });
 
-    describe('readCpuTemperature', () => {
+    await describe('readCpuTemperature', async () => {
 
         const hwmon = GLib.dir_make_tmp('hwmon-XXXXXX');
         makeDir(hwmon, 'hwmon0');
@@ -133,30 +133,30 @@ describe('ResourceMonitor', () => {
         writeHwmon(hwmon, 'hwmon1/temp1_input', '61500\n');
         writeHwmon(hwmon, 'hwmon1/temp1_label', 'Tctl\n');
 
-        check('uses Tctl without Tdie', readCpuTemperature(hwmon), 61.5);
+        check('uses Tctl without Tdie', await readCpuTemperature(hwmon), 61.5);
 
         writeHwmon(hwmon, 'hwmon1/temp2_input', '51500\n');
         writeHwmon(hwmon, 'hwmon1/temp2_label', 'Tdie\n');
 
-        check('prefers Tdie over the offset Tctl', readCpuTemperature(hwmon), 51.5);
+        check('prefers Tdie over the offset Tctl', await readCpuTemperature(hwmon), 51.5);
 
-        check('is null without a CPU sensor', readCpuTemperature('/nonexistent'), null);
+        check('is null without a CPU sensor', await readCpuTemperature('/nonexistent'), null);
     });
 
-    describe('readAmdGpus', () => {
+    await describe('readAmdGpus', async () => {
 
-        check('finds no GPUs in an empty drm directory', readAmdGpus(GLib.dir_make_tmp('drm-XXXXXX')), []);
+        check('finds no GPUs in an empty drm directory', await readAmdGpus(GLib.dir_make_tmp('drm-XXXXXX')), []);
 
-        check('throws for a missing directory', (() => {
-            try {
-                return readAmdGpus('/nonexistent');
-            } catch {
-                return 'threw';
-            }
-        })(), 'threw');
+        let missingDirectory = 'ok';
+        try {
+            await readAmdGpus('/nonexistent');
+        } catch {
+            missingDirectory = 'threw';
+        }
+        check('throws for a missing directory', missingDirectory, 'threw');
     });
 
-    describe('parseNvidiaCsv', () => {
+    await describe('parseNvidiaCsv', async () => {
 
         check('reads several GPUs and commas in names', parseNvidiaCsv(
             '0, NVIDIA GeForce RTX 5090, 1024, 32768, 42, 61\n1, Odd, Name, 0, 2048, [N/A], [N/A]\n\n'
@@ -171,7 +171,7 @@ describe('ResourceMonitor', () => {
         check('skips unsupported rows', parseNvidiaCsv('0, GPU, [N/A], [N/A], 0, 40\n0, GPU, 1, 2\n'), []);
     });
 
-    describe('listNvidiaGpus', () => {
+    await describe('listNvidiaGpus', async () => {
 
         const drm = GLib.dir_make_tmp('nvidia-drm-XXXXXX');
         const nvidia = GLib.dir_make_tmp('nvidia-proc-XXXXXX');
@@ -184,7 +184,7 @@ describe('ResourceMonitor', () => {
         writeHwmon(nvidia, '0000:01:00.0/information',
             'Model: \t\t NVIDIA GeForce RTX 5090\nDevice Minor: \t 0\n');
 
-        check('lists NVIDIA cards from sysfs and proc without nvidia-smi', listNvidiaGpus(drm, nvidia), [{
+        check('lists NVIDIA cards from sysfs and proc without nvidia-smi', await listNvidiaGpus(drm, nvidia), [{
             id: 'nvidia-0',
             name: 'NVIDIA GeForce RTX 5090',
             used: 0,
@@ -193,30 +193,31 @@ describe('ResourceMonitor', () => {
             temperature: 0
         }]);
 
-        check('skips non-NVIDIA cards', listNvidiaGpus(drm, nvidia).some(gpu => gpu.id.includes('card0')), false);
+        check('skips non-NVIDIA cards', (await listNvidiaGpus(drm, nvidia)).some(gpu => gpu.id.includes('card0')),
+            false);
 
-        check('lists no GPUs when the drm directory is missing', listGpus('/nonexistent', '/nonexistent'), []);
+        check('lists no GPUs when the drm directory is missing', await listGpus('/nonexistent', '/nonexistent'), []);
     });
 
-    describe('listNetworkInterfaces', () => {
+    await describe('listNetworkInterfaces', async () => {
 
         const net = GLib.dir_make_tmp('net-XXXXXX');
         makeDir(net, 'lo');
         makeDir(net, 'eth0/device');
         makeDir(net, 'enp7s0/device');
 
-        check('skips loopback', listNetworkInterfaces(net).includes('lo'), false);
+        check('skips loopback', (await listNetworkInterfaces(net)).includes('lo'), false);
 
-        check('lists only interfaces backed by a device, sorted', listNetworkInterfaces(net), ['enp7s0', 'eth0']);
+        check('lists only interfaces backed by a device, sorted', await listNetworkInterfaces(net), ['enp7s0', 'eth0']);
     });
 
-    describe('parseNetDev', () => {
+    await describe('parseNetDev', async () => {
 
         check('reads rx and tx bytes', [...parseNetDev(netDevSample)],
             [['lo', {rx: 100, tx: 100}], ['enp7s0', {rx: 5000, tx: 1000}]]);
     });
 
-    describe('netRates', () => {
+    await describe('netRates', async () => {
 
         check('converts bytes per second to Mbps', netRates(
             new Map([['eth', {rx: 0, tx: 0}]]),
@@ -234,7 +235,7 @@ describe('ResourceMonitor', () => {
         ).get('eth'), {down: 0, up: 0});
     });
 
-    describe('listDisks', () => {
+    await describe('listDisks', async () => {
 
         const block = GLib.dir_make_tmp('disks-XXXXXX');
         makeDir(block, 'sda/device');
@@ -244,12 +245,12 @@ describe('ResourceMonitor', () => {
         makeDir(block, 'dm-0');
 
         check('skips loop, zram and device-mapper entries',
-            listDisks(block).some(name => /^(loop|zram|ram|dm-)/.test(name)), false);
+            (await listDisks(block)).some(name => /^(loop|zram|ram|dm-)/.test(name)), false);
 
-        check('lists only devices backed by hardware, sorted', listDisks(block), ['nvme0n1', 'sda']);
+        check('lists only devices backed by hardware, sorted', await listDisks(block), ['nvme0n1', 'sda']);
     });
 
-    describe('partitionsOfDevice', () => {
+    await describe('partitionsOfDevice', async () => {
 
         const sys = GLib.dir_make_tmp('block-XXXXXX');
         for (const path of [
@@ -264,25 +265,25 @@ describe('ResourceMonitor', () => {
         }
         Gio.File.new_for_path(`${sys}/dev/luks`).make_symbolic_link('../dm-0', null);
 
-        check('keeps a partition', partitionsOfDevice('/dev/sda1', `${sys}/class`), ['sda1']);
+        check('keeps a partition', await partitionsOfDevice('/dev/sda1', `${sys}/class`), ['sda1']);
 
         check('follows a device-mapper link through its layers',
-            partitionsOfDevice(`${sys}/dev/luks`, `${sys}/class`), ['sda1']);
+            await partitionsOfDevice(`${sys}/dev/luks`, `${sys}/class`), ['sda1']);
 
         check('collects every device under a spanning volume',
-            partitionsOfDevice('/dev/dm-1', `${sys}/class`), ['sda1', 'nvme0n1']);
+            await partitionsOfDevice('/dev/dm-1', `${sys}/class`), ['sda1', 'nvme0n1']);
 
-        check('is empty for an unknown device', partitionsOfDevice('/dev/nope', `${sys}/class`), []);
+        check('is empty for an unknown device', await partitionsOfDevice('/dev/nope', `${sys}/class`), []);
     });
 
-    describe('parseDiskstats', () => {
+    await describe('parseDiskstats', () => {
 
         check('counts 512-byte sectors',
             [...parseDiskstats('   8       0 sda 100 0 2000 0 50 0 4000 0 0 0 0 0 0 0 0\n')],
             [['sda', {read: 2000 * 512, write: 4000 * 512}]]);
     });
 
-    describe('diskRates', () => {
+    await describe('diskRates', () => {
 
         check('converts bytes per second to MB/s', diskRates(
             new Map([['sda', {read: 0, write: 1e6}]]),
@@ -291,7 +292,7 @@ describe('ResourceMonitor', () => {
         ).get('sda'), {read: 1, write: 0});
     });
 
-    describe('parseMounts', () => {
+    await describe('parseMounts', () => {
 
         check('keeps block devices once and skips loop devices', parseMounts([
             '/dev/sda1 / ext4 rw 0 0',
@@ -302,7 +303,7 @@ describe('ResourceMonitor', () => {
         ].join('\n')), [{device: '/dev/sda1', mount: '/'}, {device: '/dev/sdb1', mount: '/mnt/My Disk'}]);
     });
 
-    describe('formatUsage', () => {
+    await describe('formatUsage', () => {
 
         check('shows percent', formatUsage({used: GB, total: 4 * GB}, 'percent'), '25%');
 
@@ -339,7 +340,7 @@ describe('ResourceMonitor', () => {
         ], ['1023.9GiB/2TiB', '1/2TiB']);
     });
 
-    describe('formatRate', () => {
+    await describe('formatRate', () => {
 
         check('shows the value', formatRate({used: 123.4e6, total: 1e9}, 'value'), '123Mbps');
 
@@ -380,18 +381,18 @@ describe('ResourceMonitor', () => {
         ], ['12% (123/1000Mbps)', '2500Mbps', '0Mbps', '0.1GB/s']);
     });
 
-    describe('formatTemperature', () => {
+    await describe('formatTemperature', () => {
 
         check('rounds to whole degrees by default and honors decimals',
             [formatTemperature(62.44), formatTemperature(62.44, 1)], ['62°C', '62.4°C']);
     });
 
-    describe('ratio', () => {
+    await describe('ratio', () => {
 
         check('is 0 for an empty total', ratio({used: 0, total: 0}), 0);
     });
 
-    describe('usageLevel', () => {
+    await describe('usageLevel', () => {
 
         check('is normal below the warning threshold', usageLevel(0.5, 75, 90), 'normal');
 
@@ -402,14 +403,14 @@ describe('ResourceMonitor', () => {
         check('is critical when critical sits below warning', usageLevel(0.6, 75, 50), 'critical');
     });
 
-    describe('valueLevel', () => {
+    await describe('valueLevel', () => {
 
         check('compares in the same unit',
             [valueLevel(500, 750, 900), valueLevel(800, 750, 900), valueLevel(950, 750, 900)],
             ['normal', 'warning', 'critical']);
     });
 
-    describe('createSensor', () => {
+    await describe('createSensor', () => {
 
         check('scales network thresholds to the link speed', createSensor('net-down:eth', 2500), {
             kind: 'net-down:eth', display: 'percent', warning: 1875, critical: 2250, decimals: 0, unit: 'bits',
@@ -428,7 +429,7 @@ describe('ResourceMonitor', () => {
             [createSensor('cpu-temp').warning, createSensor('gpu-temp:nvidia-0').critical], [80, 95]);
     });
 
-    describe('displayModeOf', () => {
+    await describe('displayModeOf', () => {
 
         check('forces percent for CPU', displayModeOf({kind: 'cpu', display: 'both'}), 'percent');
 
@@ -446,7 +447,7 @@ describe('ResourceMonitor', () => {
             displayModeOf({kind: 'net-up:eth', display: 'both'}, 1000), 'both');
     });
 
-    describe('hasDisplayModes', () => {
+    await describe('hasDisplayModes', () => {
 
         check('needs a size or a known network maximum', [
             hasDisplayModes('cpu'),
@@ -460,14 +461,14 @@ describe('ResourceMonitor', () => {
         ], [false, true, true, true, false, false, false, false]);
     });
 
-    describe('hasDecimals', () => {
+    await describe('hasDecimals', () => {
 
         check('is false only for percentages',
             ['cpu', 'gpu-load:nvidia-0', 'memory', 'disk-write:sda', 'gpu-temp:nvidia-0'].map(hasDecimals),
             [false, false, true, true, true]);
     });
 
-    describe('sensorFamily', () => {
+    await describe('sensorFamily', () => {
 
         check('maps kinds to percent, size, rate or temperature',
             ['cpu', 'gpu:amd-card1', 'disk:/home', 'disk-read:sda', 'net-down:eth', 'cpu-temp', 'gpu-load:x']
@@ -475,7 +476,7 @@ describe('ResourceMonitor', () => {
             ['percent', 'size', 'size', 'rate', 'rate', 'temperature', 'percent']);
     });
 
-    describe('isGpuKind', () => {
+    await describe('isGpuKind', () => {
 
         check('recognizes GPU kinds',
             [
@@ -485,19 +486,19 @@ describe('ResourceMonitor', () => {
             [true, true, true, false]);
     });
 
-    describe('isNetKind', () => {
+    await describe('isNetKind', () => {
 
         check('recognizes network kinds', [isNetKind('net-up:eth'), isNetKind('cpu')], [true, false]);
     });
 
-    describe('kindTarget', () => {
+    await describe('kindTarget', () => {
 
         check('returns the interface of a network kind', kindTarget('net-up:eth'), 'eth');
 
         check('keeps colons and slashes in mount points', kindTarget('disk:/mnt/a:b'), '/mnt/a:b');
     });
 
-    describe('sensorIcon', () => {
+    await describe('sensorIcon', () => {
 
         check('maps CPU and GPU memory', [sensorIcon('cpu'), sensorIcon('gpu:nvidia-0')],
             ['processor-symbolic', 'gpu-symbolic']);
@@ -511,7 +512,7 @@ describe('ResourceMonitor', () => {
             ['download-symbolic', 'upload-symbolic']);
     });
 
-    describe('sensorName', () => {
+    await describe('sensorName', () => {
 
         check('uses the GPU model', sensorName('gpu:nvidia-0', new Map([['gpu:nvidia-0', 'RTX']])), 'VRAM (RTX)');
 
@@ -537,7 +538,7 @@ describe('ResourceMonitor', () => {
         ], ['Disk (/data on sda1 and nvme0n1)', 'Disk read (sda)']);
     });
 
-    describe('sensorLevel', () => {
+    await describe('sensorLevel', () => {
 
         check('rises without a margin',
             [sensorLevel(memorySensor, at(76), 'normal', 5), sensorLevel(memorySensor, at(91), 'warning', 5)],
@@ -562,13 +563,13 @@ describe('ResourceMonitor', () => {
             sensorLevel({kind: 'net-up:eth', warning: 100, critical: 200}, {used: 150, total: 1000}), 'warning');
     });
 
-    describe('isBinarySize', () => {
+    await describe('isBinarySize', () => {
 
         check('uses binary units for memory and decimal units for disks',
             ['memory', 'swap', 'gpu:nvidia-0', 'disk:/'].map(isBinarySize), [true, true, true, false]);
     });
 
-    describe('formatSensor', () => {
+    await describe('formatSensor', () => {
 
         check('shows VRAM in GiB', formatSensor(
             {kind: 'gpu:nvidia-0', display: 'both', decimals: 1, unit: 'bits', label: ''},
@@ -599,7 +600,7 @@ describe('ResourceMonitor', () => {
         ], ['62.4°C', '42%']);
     });
 
-    describe('formatTopBar', () => {
+    await describe('formatTopBar', () => {
 
         check('puts the label in square brackets', [
             formatTopBar({kind: 'disk:/home', display: 'percent', decimals: 1, label: 'Work'}, {used: 54, total: 100}),
@@ -607,7 +608,7 @@ describe('ResourceMonitor', () => {
         ], ['[Work] 54%', '54%']);
     });
 
-    describe('displayModeLabel', () => {
+    await describe('displayModeLabel', () => {
 
         check('uses GiB for memory',
             ['percent', 'value', 'size', 'both'].map(mode => displayModeLabel('memory', mode)),
@@ -629,7 +630,7 @@ describe('ResourceMonitor', () => {
         check('rounds to whole GiB', displayModeLabel('memory', 'value', 0), 'Value: 31GiB');
     });
 
-    describe('thresholdUnit', () => {
+    await describe('thresholdUnit', () => {
 
         check('converts from the stored unit', [
             thresholdUnit({kind: 'net-down:eth', unit: 'bits', label: ''}),
@@ -641,7 +642,7 @@ describe('ResourceMonitor', () => {
         ], [['Mbps', 1], ['MB/s', 0.125], ['Gbps', 0.001], ['MB/s', 1], ['Mbps', 8], ['KB/s', 1000]]);
     });
 
-    describe('loadSensors', () => {
+    await describe('loadSensors', () => {
 
         check('reads the defaults', loadSensors(newSettings()).map(sensor => [sensor.kind, sensor.decimals]),
             [['cpu', 0], ['memory', 1], ['swap', 1]]);
@@ -673,7 +674,7 @@ describe('ResourceMonitor', () => {
         ]);
     });
 
-    describe('saveSensors', () => {
+    await describe('saveSensors', () => {
 
         const saved = [
             {kind: 'gpu:nvidia-0', display: 'both', warning: 80, critical: 93.5, decimals: 2, unit: 'bits', label: ''},
@@ -702,24 +703,22 @@ describe('ResourceMonitor', () => {
         check('round-trips labels', loadSensors(labelled)[0].label, 'Main');
     });
 
-    describe('settings schema', () => {
+    await describe('settings schema', () => {
 
         check('has sensible defaults', ['average-samples', 'switch-back-margin', 'panel-index']
             .map(key => newSettings().get_uint(key)).concat(newSettings().get_string('panel-box')), [1, 5, 0, 'right']);
     });
 
-    describe('live host smoke checks', () => {
+    await describe('live host smoke checks', async () => {
 
-        check('readCpuTimes reads 8 counters', readCpuTimes().length, 8);
+        check('readCpuTimes reads 8 counters', (await readCpuTimes()).length, 8);
 
-        check('readMemory reads a total', readMemory().memory.total > 0, true);
+        check('readMemory reads a total', (await readMemory()).memory.total > 0, true);
 
-        check('readCpuTemperature reads a value or nothing', (() => {
-            const temperature = readCpuTemperature();
-            return temperature === null || temperature > 0;
-        })(), true);
+        const temperature = await readCpuTemperature();
+        check('readCpuTemperature reads a value or nothing', temperature === null || temperature > 0, true);
 
-        check('readNetCounters reads loopback', readNetCounters().has('lo'), true);
+        check('readNetCounters reads loopback', (await readNetCounters()).has('lo'), true);
     });
 });
 

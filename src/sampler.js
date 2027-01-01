@@ -1,6 +1,10 @@
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 
+Gio._promisify(Gio.File.prototype, 'enumerate_children_async');
+Gio._promisify(Gio.File.prototype, 'load_contents_async');
+Gio._promisify(Gio.File.prototype, 'query_filesystem_info_async', 'query_filesystem_info_finish');
+Gio._promisify(Gio.File.prototype, 'query_info_async');
 Gio._promisify(Gio.Subprocess.prototype, 'communicate_utf8_async');
 
 const decoder = new TextDecoder();
@@ -45,10 +49,11 @@ function idleTime(times) {
 /**
  * Reads the aggregate CPU time counters from /proc/stat.
  *
- * @returns {number[]} - The counters for user, nice, system, idle, iowait, irq, softirq and steal.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<number[]>} - The counters for user, nice, system, idle, iowait, irq, softirq and steal.
  */
-export function readCpuTimes() {
-    return parseCpuTimes(readText('/proc/stat'));
+export async function readCpuTimes(cancellable = null) {
+    return parseCpuTimes(await readText('/proc/stat', cancellable));
 }
 
 /**
@@ -68,10 +73,11 @@ export function parseCpuTimes(text) {
 /**
  * Reads RAM and swap usage from /proc/meminfo.
  *
- * @returns {{memory: Usage, swap: Usage}} - Used and total bytes for RAM and swap.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<{memory: Usage, swap: Usage}>} - Used and total bytes for RAM and swap.
  */
-export function readMemory() {
-    return parseMeminfo(readText('/proc/meminfo'));
+export async function readMemory(cancellable = null) {
+    return parseMeminfo(await readText('/proc/meminfo', cancellable));
 }
 
 /**
@@ -101,19 +107,31 @@ export function parseMeminfo(text) {
  * preferring the package sensor over individual cores.
  *
  * @param {string} [hwmonPath] - The hwmon class directory to scan.
- * @returns {number|null} - The temperature in degrees Celsius, or null when no CPU sensor is found.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<number|null>} - The temperature in degrees Celsius, or null when no CPU sensor is found.
  */
-export function readCpuTemperature(hwmonPath = '/sys/class/hwmon') {
-    for (const hwmon of listOptionalNames(hwmonPath)) {
+export async function readCpuTemperature(hwmonPath = '/sys/class/hwmon', cancellable = null) {
+    for (const hwmon of await listOptionalNames(hwmonPath, cancellable)) {
         const dir = `${hwmonPath}/${hwmon}`;
-        if (CPU_SENSOR_DRIVERS.includes(readOptionalText(`${dir}/name`))) {
-            const inputs = listOptionalNames(dir)
+        if (CPU_SENSOR_DRIVERS.includes(await readOptionalText(`${dir}/name`, cancellable))) {
+            const inputs = (await listOptionalNames(dir, cancellable))
                 .filter(name => /^temp\d+_input$/.test(name))
                 .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
-            const labelOf = name => readOptionalText(`${dir}/${name.replace('_input', '_label')}`);
-            const input = CPU_PACKAGE_LABELS.map(label => inputs.find(name => label.test(labelOf(name)))).find(Boolean)
-                ?? inputs[0];
-            const temperature = input ? readMillidegrees(`${dir}/${input}`) : null;
+            let input = null;
+            for (const label of CPU_PACKAGE_LABELS) {
+                for (const name of inputs) {
+                    const text = await readOptionalText(`${dir}/${name.replace('_input', '_label')}`, cancellable);
+                    if (label.test(text)) {
+                        input = name;
+                        break;
+                    }
+                }
+                if (input) {
+                    break;
+                }
+            }
+            input ??= inputs[0];
+            const temperature = input ? await readMillidegrees(`${dir}/${input}`, cancellable) : null;
             if (temperature !== null) return temperature;
         }
     }
@@ -129,7 +147,7 @@ export function readCpuTemperature(hwmonPath = '/sys/class/hwmon') {
  */
 export async function readGpus(cancellable) {
     const results = await Promise.allSettled([
-        Promise.resolve().then(() => readAmdGpus()),
+        readAmdGpus('/sys/class/drm', cancellable),
         readNvidiaGpus(cancellable)
     ]);
     return {
@@ -152,7 +170,7 @@ export async function readNvidiaGpus(cancellable) {
     if (!GLib.find_program_in_path('nvidia-smi')) {
         return [];
     }
-    if (lastNvidiaGpus.length > 0 && areNvidiaCardsSuspended()) {
+    if (lastNvidiaGpus.length > 0 && await areNvidiaCardsSuspended('/sys/class/drm', cancellable)) {
         return lastNvidiaGpus.map(gpu => ({...gpu, used: 0, load: 0, temperature: null}));
     }
     const process = Gio.Subprocess.new(
@@ -175,12 +193,16 @@ export async function readNvidiaGpus(cancellable) {
  * Tells whether every NVIDIA card is runtime-suspended, so nvidia-smi would wake them.
  *
  * @param {string} [drmPath] - The DRM class directory to scan.
- * @returns {boolean} - True when at least one NVIDIA card is present and all of them are suspended.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<boolean>} - True when at least one NVIDIA card is present and all of them are suspended.
  */
-export function areNvidiaCardsSuspended(drmPath = '/sys/class/drm') {
-    const statuses = listCards(drmPath)
-        .filter(card => readOptionalText(`${drmPath}/${card}/device/vendor`) === NVIDIA_VENDOR_ID)
-        .map(card => isRuntimeSuspended(`${drmPath}/${card}/device`));
+export async function areNvidiaCardsSuspended(drmPath = '/sys/class/drm', cancellable = null) {
+    const statuses = [];
+    for (const card of await listCards(drmPath, cancellable)) {
+        if (await readOptionalText(`${drmPath}/${card}/device/vendor`, cancellable) === NVIDIA_VENDOR_ID) {
+            statuses.push(await isRuntimeSuspended(`${drmPath}/${card}/device`, cancellable));
+        }
+    }
     return statuses.length > 0 && statuses.every(Boolean);
 }
 
@@ -224,64 +246,67 @@ function isCancelled(err) {
  *
  * @param {string} [drmPath] - The DRM class directory to scan.
  * @param {string} [nvidiaPath] - The NVIDIA driver GPU directory to scan.
- * @returns {GpuUsage[]} - One entry per GPU that can be identified without probing.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<GpuUsage[]>} - One entry per GPU that can be identified without probing.
  */
-export function listGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/driver/nvidia/gpus') {
+export async function listGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/driver/nvidia/gpus',
+    cancellable = null) {
     let amd = [];
     try {
-        amd = readAmdGpus(drmPath);
+        amd = await readAmdGpus(drmPath, cancellable);
     } catch {
         amd = [];
     }
-    return [...amd, ...listNvidiaGpus(drmPath, nvidiaPath)];
+    return [...amd, ...await listNvidiaGpus(drmPath, nvidiaPath, cancellable)];
 }
 
 /**
  * Reads VRAM usage of AMD GPUs from the amdgpu sysfs counters.
  *
  * @param {string} [drmPath] - The DRM class directory to scan.
- * @returns {GpuUsage[]} - One entry per card that exposes VRAM counters.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<GpuUsage[]>} - One entry per card that exposes VRAM counters.
  */
-export function readAmdGpus(drmPath = '/sys/class/drm') {
+export async function readAmdGpus(drmPath = '/sys/class/drm', cancellable = null) {
     const gpus = [];
-    for (const card of listCards(drmPath)) {
+    for (const card of await listCards(drmPath, cancellable)) {
         const device = `${drmPath}/${card}/device`;
-        if (!GLib.file_test(`${device}/mem_info_vram_total`, GLib.FileTest.EXISTS)) {
+        if (!await pathExists(`${device}/mem_info_vram_total`, cancellable)) {
             continue;
         }
-        const total = Number(readOptionalText(`${device}/mem_info_vram_total`));
-        const used = Number(readOptionalText(`${device}/mem_info_vram_used`) || NaN);
+        const total = Number(await readOptionalText(`${device}/mem_info_vram_total`, cancellable));
+        const used = Number(await readOptionalText(`${device}/mem_info_vram_used`, cancellable) || NaN);
         if (total > 0 && Number.isFinite(used)) {
             gpus.push({
                 id: `amd-${card}`,
-                name: readOptionalText(`${device}/product_name`) || `AMD GPU (${card})`,
+                name: await readOptionalText(`${device}/product_name`, cancellable) || `AMD GPU (${card})`,
                 used,
                 total,
-                ...readAmdActivity(device)
+                ...await readAmdActivity(device, cancellable)
             });
         }
     }
     return gpus;
 }
 
-function listCards(drmPath) {
-    return listNames(drmPath)
+async function listCards(drmPath, cancellable) {
+    return (await listNames(drmPath, cancellable))
         .filter(name => /^card\d+$/.test(name))
         .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
 }
 
 // Reading load or temperature wakes a runtime-suspended card, so a sleeping card is reported idle instead.
-function readAmdActivity(device) {
-    if (isRuntimeSuspended(device)) return {load: 0, temperature: null};
-    const [hwmon] = listOptionalNames(`${device}/hwmon`);
+async function readAmdActivity(device, cancellable) {
+    if (await isRuntimeSuspended(device, cancellable)) return {load: 0, temperature: null};
+    const [hwmon] = await listOptionalNames(`${device}/hwmon`, cancellable);
     return {
-        load: toOptionalNumber(readOptionalText(`${device}/gpu_busy_percent`)),
-        temperature: hwmon ? readMillidegrees(`${device}/hwmon/${hwmon}/temp1_input`) : null
+        load: toOptionalNumber(await readOptionalText(`${device}/gpu_busy_percent`, cancellable)),
+        temperature: hwmon ? await readMillidegrees(`${device}/hwmon/${hwmon}/temp1_input`, cancellable) : null
     };
 }
 
-function isRuntimeSuspended(device) {
-    return readOptionalText(`${device}/power/runtime_status`) === 'suspended';
+async function isRuntimeSuspended(device, cancellable) {
+    return await readOptionalText(`${device}/power/runtime_status`, cancellable) === 'suspended';
 }
 
 function toOptionalNumber(text) {
@@ -289,8 +314,8 @@ function toOptionalNumber(text) {
     return Number.isFinite(value) ? value : null;
 }
 
-function readMillidegrees(path) {
-    const value = Number(readOptionalText(path) || NaN);
+async function readMillidegrees(path, cancellable) {
+    const value = Number(await readOptionalText(path, cancellable) || NaN);
     return Number.isFinite(value) ? value / 1000 : null;
 }
 
@@ -299,16 +324,18 @@ function readMillidegrees(path) {
  *
  * @param {string} [drmPath] - The DRM class directory to scan.
  * @param {string} [nvidiaPath] - The NVIDIA driver GPU directory to scan.
- * @returns {GpuUsage[]} - One entry per NVIDIA card, with load and temperature treated as available.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<GpuUsage[]>} - One entry per NVIDIA card, with load and temperature treated as available.
  */
-export function listNvidiaGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/driver/nvidia/gpus') {
+export async function listNvidiaGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/driver/nvidia/gpus',
+    cancellable = null) {
     const gpus = [];
-    for (const card of listOptionalCards(drmPath)) {
+    for (const card of await listOptionalCards(drmPath, cancellable)) {
         const device = `${drmPath}/${card}/device`;
-        if (readOptionalText(`${device}/vendor`) !== NVIDIA_VENDOR_ID) {
+        if (await readOptionalText(`${device}/vendor`, cancellable) !== NVIDIA_VENDOR_ID) {
             continue;
         }
-        const {name, minor} = readNvidiaInformation(device, nvidiaPath);
+        const {name, minor} = await readNvidiaInformation(device, nvidiaPath, cancellable);
         gpus.push({
             id: `nvidia-${minor ?? card.replace('card', '')}`,
             name: name || `NVIDIA GPU (${card})`,
@@ -321,28 +348,29 @@ export function listNvidiaGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/d
     return gpus;
 }
 
-function listOptionalCards(drmPath) {
-    return listOptionalNames(drmPath)
+async function listOptionalCards(drmPath, cancellable) {
+    return (await listOptionalNames(drmPath, cancellable))
         .filter(name => /^card\d+$/.test(name))
         .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
 }
 
-function readNvidiaInformation(device, nvidiaPath) {
-    const slot = nvidiaPciSlot(device);
-    const text = slot ? readOptionalText(`${nvidiaPath}/${slot}/information`) : '';
+async function readNvidiaInformation(device, nvidiaPath, cancellable) {
+    const slot = await nvidiaPciSlot(device, cancellable);
+    const text = slot ? await readOptionalText(`${nvidiaPath}/${slot}/information`, cancellable) : '';
     return {
         name: text.match(/^Model:\s+(.+)$/m)?.[1]?.trim() ?? '',
         minor: text.match(/^Device Minor:\s+(\d+)\s*$/m)?.[1]
     };
 }
 
-function nvidiaPciSlot(device) {
-    const line = readOptionalText(`${device}/uevent`).split('\n').find(row => row.startsWith('PCI_SLOT_NAME='));
+async function nvidiaPciSlot(device, cancellable) {
+    const uevent = await readOptionalText(`${device}/uevent`, cancellable);
+    const line = uevent.split('\n').find(row => row.startsWith('PCI_SLOT_NAME='));
     if (line) {
         return line.slice('PCI_SLOT_NAME='.length);
     }
     try {
-        return GLib.path_get_basename(GLib.file_read_link(device));
+        return GLib.path_get_basename(await readLink(device, cancellable));
     } catch {
         return '';
     }
@@ -352,12 +380,17 @@ function nvidiaPciSlot(device) {
  * Lists the physical network interfaces, leaving out loopback, bridges, VPNs and container interfaces.
  *
  * @param {string} [netPath] - The network class directory to scan.
- * @returns {string[]} - Interface names in alphabetical order.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<string[]>} - Interface names in alphabetical order.
  */
-export function listNetworkInterfaces(netPath = '/sys/class/net') {
-    return listNames(netPath)
-        .filter(name => GLib.file_test(`${netPath}/${name}/device`, GLib.FileTest.EXISTS))
-        .sort();
+export async function listNetworkInterfaces(netPath = '/sys/class/net', cancellable = null) {
+    const names = [];
+    for (const name of await listNames(netPath, cancellable)) {
+        if (await pathExists(`${netPath}/${name}/device`, cancellable)) {
+            names.push(name);
+        }
+    }
+    return names.sort();
 }
 
 /**
@@ -365,20 +398,22 @@ export function listNetworkInterfaces(netPath = '/sys/class/net') {
  *
  * @param {string} name - The interface name.
  * @param {string} [netPath] - The network class directory.
- * @returns {number} - The link speed in Mbps, or 0 when it is unknown.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<number>} - The link speed in Mbps, or 0 when it is unknown.
  */
-export function readLinkSpeed(name, netPath = '/sys/class/net') {
-    const speed = Number(readOptionalText(`${netPath}/${name}/speed`));
+export async function readLinkSpeed(name, netPath = '/sys/class/net', cancellable = null) {
+    const speed = Number(await readOptionalText(`${netPath}/${name}/speed`, cancellable));
     return speed > 0 ? speed : 0;
 }
 
 /**
  * Reads the received and transmitted byte counters of every interface from /proc/net/dev.
  *
- * @returns {Map<string, NetCounters>} - Counters keyed by interface name.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<Map<string, NetCounters>>} - Counters keyed by interface name.
  */
-export function readNetCounters() {
-    return parseNetDev(readText('/proc/net/dev'));
+export async function readNetCounters(cancellable = null) {
+    return parseNetDev(await readText('/proc/net/dev', cancellable));
 }
 
 /**
@@ -427,12 +462,17 @@ function toMbps(bytes, seconds) {
  * Lists the physical disks, leaving out loop, RAM, zram and device-mapper devices, which have no backing device.
  *
  * @param {string} [blockPath] - The block device directory to scan.
- * @returns {string[]} - Disk names, such as nvme0n1 or sda, in alphabetical order.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<string[]>} - Disk names, such as nvme0n1 or sda, in alphabetical order.
  */
-export function listDisks(blockPath = '/sys/block') {
-    return listOptionalNames(blockPath)
-        .filter(name => GLib.file_test(`${blockPath}/${name}/device`, GLib.FileTest.EXISTS))
-        .sort();
+export async function listDisks(blockPath = '/sys/block', cancellable = null) {
+    const names = [];
+    for (const name of await listOptionalNames(blockPath, cancellable)) {
+        if (await pathExists(`${blockPath}/${name}/device`, cancellable)) {
+            names.push(name);
+        }
+    }
+    return names.sort();
 }
 
 /**
@@ -441,35 +481,45 @@ export function listDisks(blockPath = '/sys/block') {
  *
  * @param {string} device - The device path, such as /dev/nvme0n1p3 or /dev/mapper/luks-1234.
  * @param {string} [classPath] - The block class directory.
- * @returns {string[]} - Partition or disk names, such as sda1, or an empty list when the device is unknown.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<string[]>} - Partition or disk names, such as sda1, or an empty list when the device is unknown.
  */
-export function partitionsOfDevice(device, classPath = '/sys/class/block') {
-    return underlyingDevices(GLib.path_get_basename(readLinkOr(device, device)), classPath);
+export async function partitionsOfDevice(device, classPath = '/sys/class/block', cancellable = null) {
+    return underlyingDevices(GLib.path_get_basename(await readLinkOr(device, device, cancellable)), classPath,
+        cancellable);
 }
 
-function readLinkOr(path, fallback) {
+async function readLinkOr(path, fallback, cancellable) {
     try {
-        return GLib.file_read_link(path);
-    } catch {
+        return await readLink(path, cancellable);
+    } catch (err) {
+        if (isCancelled(err)) {
+            throw err;
+        }
         return fallback;
     }
 }
 
-function underlyingDevices(name, classPath) {
+async function underlyingDevices(name, classPath, cancellable) {
     const entry = `${classPath}/${name}`;
-    if (!GLib.file_test(entry, GLib.FileTest.EXISTS)) return [];
-    const slaves = listOptionalNames(`${entry}/slaves`).sort();
+    if (!await pathExists(entry, cancellable)) return [];
+    const slaves = (await listOptionalNames(`${entry}/slaves`, cancellable)).sort();
     if (slaves.length === 0) return [name];
-    return [...new Set(slaves.flatMap(slave => underlyingDevices(slave, classPath)))];
+    const devices = [];
+    for (const slave of slaves) {
+        devices.push(...await underlyingDevices(slave, classPath, cancellable));
+    }
+    return [...new Set(devices)];
 }
 
 /**
  * Reads the bytes read and written by every block device from /proc/diskstats.
  *
- * @returns {Map<string, DiskCounters>} - Counters keyed by device name.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<Map<string, DiskCounters>>} - Counters keyed by device name.
  */
-export function readDiskCounters() {
-    return parseDiskstats(readText('/proc/diskstats'));
+export async function readDiskCounters(cancellable = null) {
+    return parseDiskstats(await readText('/proc/diskstats', cancellable));
 }
 
 /**
@@ -512,10 +562,11 @@ export function diskRates(previous, current, seconds) {
 /**
  * Lists mounted filesystems backed by a block device, once per device, leaving out loop devices such as snaps.
  *
- * @returns {Mount[]} - The mounts in mount order.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<Mount[]>} - The mounts in mount order.
  */
-export function listMounts() {
-    return parseMounts(readText('/proc/self/mounts'));
+export async function listMounts(cancellable = null) {
+    return parseMounts(await readText('/proc/self/mounts', cancellable));
 }
 
 /**
@@ -539,10 +590,12 @@ export function parseMounts(text) {
 /**
  * Reads every current mount point, including bind mounts and loop devices.
  *
- * @returns {Set<string>} - The mount points.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file read.
+ * @returns {Promise<Set<string>>} - The mount points.
  */
-export function readMountPoints() {
-    return new Set(readText('/proc/self/mounts').split('\n').map(line => unescapeMountPath(line.split(' ')[1] ?? '')));
+export async function readMountPoints(cancellable = null) {
+    const text = await readText('/proc/self/mounts', cancellable);
+    return new Set(text.split('\n').map(line => unescapeMountPath(line.split(' ')[1] ?? '')));
 }
 
 function unescapeMountPath(path) {
@@ -554,14 +607,20 @@ function unescapeMountPath(path) {
  * ordinary users can no longer write to it.
  *
  * @param {string} mount - The mount point.
- * @returns {Usage|null} - Used and total bytes, or null when the filesystem cannot be read.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the filesystem query.
+ * @returns {Promise<Usage|null>} - Used and total bytes, or null when the filesystem cannot be read.
  */
-export function readDiskUsage(mount) {
+export async function readDiskUsage(mount, cancellable = null) {
     try {
-        const info = Gio.File.new_for_path(mount).query_filesystem_info('filesystem::size,filesystem::free', null);
+        const info = await Gio.File.new_for_path(mount).query_filesystem_info_async(
+            'filesystem::size,filesystem::free', GLib.PRIORITY_DEFAULT, cancellable
+        );
         const total = info.get_attribute_uint64('filesystem::size');
         return total > 0 ? {used: total - info.get_attribute_uint64('filesystem::free'), total} : null;
-    } catch {
+    } catch (err) {
+        if (isCancelled(err)) {
+            throw err;
+        }
         return null;
     }
 }
@@ -681,36 +740,66 @@ export function valueLevel(value, warning, critical) {
     return 'normal';
 }
 
-function readOptionalText(path) {
+async function readOptionalText(path, cancellable) {
     try {
-        return readText(path).trim();
-    } catch {
+        return (await readText(path, cancellable)).trim();
+    } catch (err) {
+        if (isCancelled(err)) {
+            throw err;
+        }
         return '';
     }
 }
 
-function readText(path) {
-    const [, bytes] = GLib.file_get_contents(path);
-    return decoder.decode(bytes);
+async function readText(path, cancellable) {
+    const [contents] = await Gio.File.new_for_path(path).load_contents_async(cancellable);
+    return decoder.decode(contents);
 }
 
-function listOptionalNames(path) {
+async function listOptionalNames(path, cancellable) {
     try {
-        return listNames(path);
-    } catch {
+        return await listNames(path, cancellable);
+    } catch (err) {
+        if (isCancelled(err)) {
+            throw err;
+        }
         return [];
     }
 }
 
-function listNames(path) {
+async function listNames(path, cancellable) {
     const names = [];
-    const enumerator = Gio.File.new_for_path(path)
-        .enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-    for (let info = enumerator.next_file(null); info; info = enumerator.next_file(null)) {
+    const enumerator = await Gio.File.new_for_path(path).enumerate_children_async(
+        'standard::name', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable
+    );
+    for await (const info of enumerator) {
         names.push(info.get_name());
     }
-    enumerator.close(null);
     return names;
+}
+
+async function pathExists(path, cancellable) {
+    try {
+        await Gio.File.new_for_path(path).query_info_async(
+            'standard::type', Gio.FileQueryInfoFlags.NONE, GLib.PRIORITY_DEFAULT, cancellable
+        );
+        return true;
+    } catch (err) {
+        if (isCancelled(err)) {
+            throw err;
+        }
+        return false;
+    }
+}
+
+async function readLink(path, cancellable) {
+    const info = await Gio.File.new_for_path(path).query_info_async(
+        'standard::symlink-target', Gio.FileQueryInfoFlags.NOFOLLOW_SYMLINKS, GLib.PRIORITY_DEFAULT, cancellable
+    );
+    if (!info.has_attribute('standard::symlink-target')) {
+        throw new Error(`Not a symbolic link: ${path}`);
+    }
+    return info.get_symlink_target();
 }
 
 /**

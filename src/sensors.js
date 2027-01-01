@@ -340,12 +340,13 @@ export function isGpuKind(kind) {
 /**
  * Describes each mounted filesystem by the partitions it is stored on, looking through LUKS and LVM volumes.
  *
- * @returns {Map<string, string>} - Partition names keyed by disk:MOUNT kind, such as sda1 for disk:/home.
+ * @param {Gio.Cancellable|null} [cancellable] - Cancels the file reads.
+ * @returns {Promise<Map<string, string>>} - Partition names keyed by disk:MOUNT kind, such as sda1 for disk:/home.
  */
-export function storageNames() {
+export async function storageNames(cancellable = null) {
     const names = new Map();
-    for (const {device, mount} of listMounts()) {
-        const partitions = partitionsOfDevice(device);
+    for (const {device, mount} of await listMounts(cancellable)) {
+        const partitions = await partitionsOfDevice(device, '/sys/class/block', cancellable);
         if (partitions.length > 0) {
             names.set(`disk:${mount}`, partitions.join(' and '));
         }
