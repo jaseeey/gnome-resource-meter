@@ -219,29 +219,31 @@ export function formatSensor(sensor, reading) {
         const bits = isNetKind(kind) ? NET_BITS_PER_UNIT : DISK_BITS_PER_UNIT;
         return formatRate({used: reading.used * bits, total: reading.total * bits}, sensor.display, decimals, sensor.unit);
     }
-    return formatUsage(reading, displayModeOf(sensor), decimals, isBinarySize(kind));
+    return formatUsage(reading, displayModeOf(sensor, reading.total), decimals, isBinarySize(kind));
 }
 
 /**
- * Returns the display mode a sensor can actually use: percentages for CPU and GPU load, the value for temperatures and
- * disk rates, and the chosen mode otherwise.
+ * Returns the display mode a sensor can actually use: percentages for CPU and GPU load, the value for temperatures,
+ * disk rates and network rates without a known link speed, and the chosen mode otherwise.
  *
  * @param {Sensor} sensor - The sensor.
+ * @param {number} [maximum] - The link speed of a network sensor in Mbps, 0 when it is unknown.
  * @returns {string} - One of percent, value, size or both.
  */
-export function displayModeOf(sensor) {
+export function displayModeOf(sensor, maximum = 0) {
     if (sensorFamily(sensor.kind) === 'percent') return 'percent';
-    return hasDisplayModes(sensor.kind) ? sensor.display : 'value';
+    return hasDisplayModes(sensor.kind, maximum) ? sensor.display : 'value';
 }
 
 /**
  * Tells whether a resource can be shown in more than one way, which needs a size or a known maximum rate.
  *
  * @param {string} kind - The resource, such as memory or disk-read:sda.
- * @returns {boolean} - True for sizes and network rates.
+ * @param {number} [maximum] - The link speed of a network sensor in Mbps, 0 when it is unknown.
+ * @returns {boolean} - True for sizes and for network rates with a known link speed.
  */
-export function hasDisplayModes(kind) {
-    return sensorFamily(kind) === 'size' || isNetKind(kind);
+export function hasDisplayModes(kind, maximum = 0) {
+    return sensorFamily(kind) === 'size' || (isNetKind(kind) && maximum > 0);
 }
 
 /**

@@ -422,14 +422,26 @@ describe('displayModeOf', () => {
         displayModeOf({kind: 'cpu-temp', display: 'both'}),
         displayModeOf({kind: 'disk-read:sda', display: 'both'})
     ], ['value', 'value']);
+
+    check('shows the value for a network sensor without a link speed',
+        displayModeOf({kind: 'net-up:wlan', display: 'both'}, 0), 'value');
+
+    check('keeps the mode for a network sensor with a link speed',
+        displayModeOf({kind: 'net-up:eth', display: 'both'}, 1000), 'both');
 });
 
 describe('hasDisplayModes', () => {
 
-    check('needs a size or a network maximum',
-        ['cpu', 'memory', 'disk:/', 'net-up:eth', 'disk-read:sda', 'cpu-temp', 'gpu-load:nvidia-0']
-            .map(hasDisplayModes),
-        [false, true, true, true, false, false, false]);
+    check('needs a size or a known network maximum', [
+        hasDisplayModes('cpu'),
+        hasDisplayModes('memory'),
+        hasDisplayModes('disk:/'),
+        hasDisplayModes('net-up:eth', 1000),
+        hasDisplayModes('net-up:wlan', 0),
+        hasDisplayModes('disk-read:sda'),
+        hasDisplayModes('cpu-temp'),
+        hasDisplayModes('gpu-load:nvidia-0')
+    ], [false, true, true, true, false, false, false, false]);
 });
 
 describe('hasDecimals', () => {

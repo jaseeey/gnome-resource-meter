@@ -78,8 +78,9 @@ Each sensor has these settings:
 | **Warning**        | Where the value turns orange: 75% by default, or 80°C for temperatures                             |
 | **Critical**       | Where the value turns red: 90% by default, or 95°C for temperatures                                |
 
-CPU usage and GPU load are always shown as percentages, and temperatures and disk rates always as values. Percentages
-are whole numbers.
+CPU usage and GPU load are always shown as percentages, and temperatures and disk rates always as values. Network
+sensors without a link speed, such as Wi-Fi, are always shown as the rate, and preferences omit the Show setting for
+them. Percentages are whole numbers.
 
 Size thresholds can be entered as a percentage or as a size, and the two stay in step. Warning stays at or below
 critical. Rate thresholds use the sensor's fixed unit, or Mbps (network) or MB/s (disk) when the unit is automatic.

@@ -302,7 +302,7 @@ class SensorsEditor {
         row.add_controller(this.#buildDropTarget(row));
         row.add_suffix(this.#buildRemoveButton(sensor));
         row.add_row(this.#buildLabelRow(sensor, row));
-        const displayRow = hasDisplayModes(sensor.kind) ? this.#buildDisplayRow(sensor, row) : null;
+        const displayRow = hasDisplayModes(sensor.kind, total) ? this.#buildDisplayRow(sensor, row) : null;
         if (displayRow) {
             row.add_row(displayRow);
         }
@@ -564,12 +564,13 @@ class SensorsEditor {
     }
 
     #updateSummary(sensor, row) {
-        const [, mode] = DISPLAY_MODES.find(([value]) => value === displayModeOf(sensor)) ?? DISPLAY_MODES[0];
+        const total = this.#resources.get(sensor.kind)?.total ?? 0;
+        const [, mode] = DISPLAY_MODES.find(([value]) => value === displayModeOf(sensor, total)) ?? DISPLAY_MODES[0];
         const family = sensorFamily(sensor.kind);
         const [unit, factor] = family === 'rate' ? thresholdUnit(sensor) : [family === 'temperature' ? '°C' : '%', 1];
         const format = value => `${Number((value * factor).toFixed(2))}${unit}`;
         const thresholds = `Warning at ${format(sensor.warning)} · Critical at ${format(sensor.critical)}`;
-        const details = hasDisplayModes(sensor.kind) ? `${mode} · ${thresholds}` : thresholds;
+        const details = hasDisplayModes(sensor.kind, total) ? `${mode} · ${thresholds}` : thresholds;
         row.subtitle = sensor.label ? `[${sensor.label}] · ${details}` : details;
     }
 
