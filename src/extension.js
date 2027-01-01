@@ -40,10 +40,10 @@ const MAX_AVERAGE_SAMPLES = 10;
 const ALWAYS_READ = ['cpu', 'memory', 'swap'];
 
 /**
- * Adds the resource monitor indicator to the top bar while the extension is enabled, in the area and position
+ * Adds the resource meter indicator to the top bar while the extension is enabled, in the area and position
  * chosen in the preferences.
  */
-export default class ResourceMonitorExtension extends Extension {
+export default class ResourceMeterExtension extends Extension {
 
     #settings = null;
     #indicator = null;
@@ -519,9 +519,9 @@ class Section extends St.BoxLayout {
      * @param {Gio.File} iconFile - The symbolic icon file to show beside the value.
      */
     constructor(iconFile) {
-        super({style_class: 'resource-monitor-section'});
-        this.add_child(new St.Icon({style_class: 'resource-monitor-icon', gicon: new Gio.FileIcon({file: iconFile})}));
-        this.#label = new St.Label({style_class: 'resource-monitor-label', y_align: Clutter.ActorAlign.CENTER});
+        super({style_class: 'resource-meter-section'});
+        this.add_child(new St.Icon({style_class: 'resource-meter-icon', gicon: new Gio.FileIcon({file: iconFile})}));
+        this.#label = new St.Label({style_class: 'resource-meter-label', y_align: Clutter.ActorAlign.CENTER});
         this.add_child(this.#label);
     }
 
@@ -569,10 +569,10 @@ class SensorMenuItem extends PopupMenu.PopupBaseMenuItem {
      * @param {Gio.File} iconFile - The symbolic icon file to show beside the name.
      */
     constructor(iconFile) {
-        super({reactive: false, style_class: 'resource-monitor-item'});
+        super({reactive: false, style_class: 'resource-meter-item'});
         this.add_child(new St.Icon({style_class: 'popup-menu-icon', gicon: new Gio.FileIcon({file: iconFile})}));
         this.#name = new St.Label({x_expand: true, y_align: Clutter.ActorAlign.CENTER});
-        this.#value = new St.Label({style_class: 'resource-monitor-value', y_align: Clutter.ActorAlign.CENTER});
+        this.#value = new St.Label({style_class: 'resource-meter-value', y_align: Clutter.ActorAlign.CENTER});
         this.add_child(this.#name);
         this.add_child(this.#value);
     }

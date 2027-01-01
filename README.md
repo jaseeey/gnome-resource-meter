@@ -1,4 +1,4 @@
-# Resource Monitor
+# Resource Meter
 
 A GNOME Shell extension that shows CPU, memory, GPU, disk and network usage, plus temperatures, in the top bar. Each
 sensor gets its own icon and value, which turns orange at a warning threshold and red at a critical one, so a busy
@@ -44,15 +44,15 @@ still name an NVIDIA card from the kernel when `nvidia-smi` is missing; reading 
 You need `git`, `make` and the `gnome-extensions` tool, which ships with GNOME Shell.
 
 ```sh
-git clone https://github.com/jaseeey/gnome-resource-monitor.git
-cd gnome-resource-monitor
+git clone https://github.com/jaseeey/gnome-resource-meter.git
+cd gnome-resource-meter
 make install
 ```
 
 Log out and back in so GNOME Shell finds the new extension, then turn it on in the Extensions app or with:
 
 ```sh
-gnome-extensions enable resource-monitor@jasey.io
+gnome-extensions enable resource-meter@jasey.io
 ```
 
 To update, pull the latest changes, run `make install` again and log out and back in. GNOME Shell keeps an
@@ -61,7 +61,7 @@ extension's code loaded until the session ends, so new code only takes effect af
 ### Uninstalling
 
 ```sh
-gnome-extensions uninstall resource-monitor@jasey.io
+gnome-extensions uninstall resource-meter@jasey.io
 ```
 
 ## Configuration
@@ -144,7 +144,7 @@ left out. A GPU that cannot be read drops out of the top bar and returns once re
 * **An NVIDIA sensor is listed but stays unavailable**: `nvidia-smi` is missing or failed; see
   [Requirements](#requirements).
 * **The indicator does not appear after installing**: log out and back in, then check that the extension is turned
-  on with `gnome-extensions info resource-monitor@jasey.io`.
+  on with `gnome-extensions info resource-meter@jasey.io`.
 * **Changes do not show after reinstalling**: log out and back in; GNOME Shell cannot reload an extension's code in
   a running session.
 * **Anything else**: errors are written to the GNOME Shell log, which you can follow with
@@ -154,7 +154,7 @@ left out. A GPU that cannot be read drops out of the top bar and returns once re
 
 ```sh
 make test     # run the tests
-make pack     # build resource-monitor@jasey.io.shell-extension.zip
+make pack     # build resource-meter@jasey.io.shell-extension.zip
 make install  # build and install for the current user
 make clean    # remove build output
 ```
@@ -181,7 +181,7 @@ Source layout:
 * `src/icons/`: symbolic icons and their CC0 licence files
 
 Bug reports and pull requests are welcome at
-[github.com/jaseeey/gnome-resource-monitor](https://github.com/jaseeey/gnome-resource-monitor/issues).
+[github.com/jaseeey/gnome-resource-meter](https://github.com/jaseeey/gnome-resource-meter/issues).
 
 ## Credits
 

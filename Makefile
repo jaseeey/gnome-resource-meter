@@ -1,4 +1,4 @@
-UUID = resource-monitor@jasey.io
+UUID = resource-meter@jasey.io
 BUNDLE = $(UUID).shell-extension.zip
 
 .PHONY: test pack install clean

@@ -66,7 +66,7 @@ const PREFS_CSS = `
 /**
  * Preferences window for adding sensors, choosing how each is shown and setting its thresholds.
  */
-export default class ResourceMonitorPreferences extends ExtensionPreferences {
+export default class ResourceMeterPreferences extends ExtensionPreferences {
 
     /**
      * Fills the preferences window with the sensor list, general settings and an About section.

@@ -56,7 +56,7 @@ const netDevSample = 'Inter-|   Receive |  Transmit\n face |bytes packets|bytes\
 const memorySensor = {kind: 'memory', warning: 75, critical: 90};
 let failures = 0;
 const schemaSource = Gio.SettingsSchemaSource.new_from_directory('tests/.schemas', null, false);
-const schema = schemaSource.lookup('org.gnome.shell.extensions.resource-monitor', false);
+const schema = schemaSource.lookup('org.gnome.shell.extensions.resource-meter', false);
 
 function check(name, actual, expected) {
     const isEqual = JSON.stringify(actual) === JSON.stringify(expected);
@@ -88,7 +88,7 @@ function newSettings() {
     return new Gio.Settings({settings_schema: schema, backend: Gio.memory_settings_backend_new()});
 }
 
-await describe('ResourceMonitor', async () => {
+await describe('ResourceMeter', async () => {
 
     await describe('cpuUsage', async () => {
 

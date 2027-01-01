@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <schemalist>
-    <schema id="org.gnome.shell.extensions.resource-monitor" path="/org/gnome/shell/extensions/resource-monitor/">
+    <schema id="org.gnome.shell.extensions.resource-meter" path="/org/gnome/shell/extensions/resource-meter/">
         <key name="sensor-config" type="aa{sv}">
             <default>[
                 {'kind': &lt;'cpu'&gt;, 'display': &lt;'percent'&gt;, 'warning': &lt;75.0&gt;, 'critical': &lt;90.0&gt;, 'decimals': &lt;uint32 0&gt;},
