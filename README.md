@@ -1,5 +1,7 @@
 # Resource Meter
 
+![Resource Meter listing icon](icon.png)
+
 A GNOME Shell extension that shows CPU, memory, GPU, disk and network usage, plus temperatures, in the top bar. Each
 sensor gets its own icon and value, which turns orange at a warning threshold and red at a critical one, so a busy
 resource stands out at a glance.
@@ -179,6 +181,7 @@ Source layout:
 * `src/metadata.json`: the extension UUID, Shell versions and settings schema
 * `src/stylesheet.css` and `src/stylesheet-light.css`: top-bar and menu colours
 * `src/icons/`: symbolic icons and their CC0 licence files
+* `icon.png`: the listing icon for GNOME Extensions
 
 Bug reports and pull requests are welcome at
 [github.com/jaseeey/gnome-resource-meter](https://github.com/jaseeey/gnome-resource-meter/issues).
