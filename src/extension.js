@@ -103,6 +103,7 @@ class Indicator extends PanelMenu.Button {
     #previousNet = null;
     #previousDisk = null;
     #previousTime = 0;
+    #hasRateSample = false;
     #netRates = new Map();
     #diskRates = new Map();
     #timerId = 0;
@@ -171,13 +172,13 @@ class Indicator extends PanelMenu.Button {
     }
 
     #update() {
-        // The first sample has no earlier counters, so its CPU and rate values are placeholders that must not be averaged.
+        // The first sample has no earlier counters, so CPU and rates stay hidden and are not averaged.
         const isFirstSample = this.#previousCpu === null;
         const cpuTimes = readCpuTimes();
         const cpu = cpuUsage(this.#previousCpu, cpuTimes);
         this.#previousCpu = cpuTimes;
         const {memory, swap} = readMemory();
-        this.#setReading('cpu', {used: cpu, total: 1});
+        this.#setReading('cpu', isFirstSample ? null : {used: cpu, total: 1});
         this.#setReading('memory', memory);
         this.#setReading('swap', swap);
         this.#sampleCounters();
@@ -196,6 +197,7 @@ class Indicator extends PanelMenu.Button {
         const disk = readDiskCounters();
         this.#netRates = netRates(this.#previousNet, net, seconds);
         this.#diskRates = diskRates(this.#previousDisk, disk, seconds);
+        this.#hasRateSample = this.#previousNet !== null;
         this.#previousNet = net;
         this.#previousDisk = disk;
         this.#previousTime = now;
@@ -239,11 +241,11 @@ class Indicator extends PanelMenu.Button {
         for (const {sensor: {kind}} of this.#sensors) {
             const target = kindTarget(kind);
             if (isNetKind(kind)) {
-                const rate = this.#netRates.get(target);
+                const rate = this.#hasRateSample ? this.#netRates.get(target) : null;
                 const used = kind.startsWith('net-down:') ? rate?.down : rate?.up;
                 this.#setReading(kind, rate ? {used, total: readLinkSpeed(target)} : null);
             } else if (kind.startsWith('disk-')) {
-                const rate = this.#diskRates.get(target);
+                const rate = this.#hasRateSample ? this.#diskRates.get(target) : null;
                 const used = kind.startsWith('disk-read:') ? rate?.read : rate?.write;
                 this.#setReading(kind, rate ? {used, total: 0} : null);
             } else if (kind.startsWith('disk:')) {
