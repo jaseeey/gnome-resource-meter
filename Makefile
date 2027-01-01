@@ -10,6 +10,7 @@ test:
 
 pack:
 	gnome-extensions pack src --force --extra-source=sampler.js --extra-source=sensors.js --extra-source=icons
+	zip -q $(BUNDLE) LICENSE
 
 install: pack
 	gnome-extensions install --force $(BUNDLE)
