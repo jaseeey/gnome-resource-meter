@@ -5,9 +5,11 @@ import GLib from 'gi://GLib';
 import Gtk from 'gi://Gtk';
 import {ExtensionPreferences} from 'resource:///org/gnome/Shell/Extensions/js/extensions/prefs.js';
 import {
+    areNvidiaCardsSuspended,
     GB,
     GIB,
     listDisks,
+    listGpus,
     listMounts,
     listNetworkInterfaces,
     readCpuTemperature,
@@ -24,6 +26,7 @@ import {
     hasDecimals,
     hasDisplayModes,
     isBinarySize,
+    isGpuKind,
     loadSensors,
     MAX_DECIMALS,
     RATE_UNITS,
@@ -69,18 +72,18 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
      */
     async fillPreferencesWindow(window) {
         const settings = this.getSettings();
-        const resources = await this.#readResources();
+        const resources = await this.#readResources(settings);
         this.#addStyles(window);
         const page = new Adw.PreferencesPage();
-        page.add(new SensorsEditor(settings, resources, window).group);
+        page.add(new SensorsEditor(settings, resources, window, probe => this.#readResources(settings, probe)).group);
         page.add(this.#buildGeneralGroup(settings));
         page.add(this.#buildAboutGroup());
         window.add(page);
     }
 
-    async #readResources() {
+    async #readResources(settings, probeNvidia = false) {
         const {memory, swap} = readMemory();
-        const {gpus} = await readGpus(null);
+        const gpus = await this.#readGpus(settings, probeNvidia);
         const names = new Map([...gpus.map(gpu => [`gpu:${gpu.id}`, gpu.name]), ...storageNames()]);
         const resources = [
             ['Processor', 'cpu', 0],
@@ -100,6 +103,17 @@ export default class ResourceMonitorPreferences extends ExtensionPreferences {
             })
         ];
         return new Map(resources.map(([category, kind, total]) => [kind, {category, name: sensorName(kind, names), total}]));
+    }
+
+    async #readGpus(settings, probeNvidia) {
+        const hasGpuSensor = loadSensors(settings).some(sensor => isGpuKind(sensor.kind));
+        // Opening preferences must not run nvidia-smi unless a GPU sensor is already configured or one is being added.
+        const shouldProbe = probeNvidia || (hasGpuSensor && !areNvidiaCardsSuspended());
+        if (!shouldProbe) {
+            return listGpus();
+        }
+        const {gpus} = await readGpus(null);
+        return gpus.length > 0 ? gpus : listGpus();
     }
 
     #addStyles(window) {
@@ -187,6 +201,8 @@ class SensorsEditor {
     #settings;
     #resources;
     #group;
+    #window;
+    #readResources;
     #rows = [];
     #sensors = [];
     #savedJson = '';
@@ -197,10 +213,13 @@ class SensorsEditor {
      * @param {Gio.Settings} settings - The extension settings holding the sensor configuration.
      * @param {Map<string,{category:string,name:string,total:number}>} resources - The detected resources by sensor kind.
      * @param {Adw.PreferencesWindow} window - The window the group is shown in, used for actions and cleanup.
+     * @param {function(boolean=): Promise<Map>} readResources - Reloads detected resources, probing GPUs when asked.
      */
-    constructor(settings, resources, window) {
+    constructor(settings, resources, window, readResources) {
         this.#settings = settings;
         this.#resources = resources;
+        this.#window = window;
+        this.#readResources = readResources;
         this.#group = new Adw.PreferencesGroup({
             title: 'Sensors',
             description: 'Shown in the top bar in this order; drag the handles to reorder. Each turns orange at its '
@@ -244,9 +263,13 @@ class SensorsEditor {
         });
     }
 
-    #add(kind) {
+    async #add(kind) {
         this.#sensors.push(createSensor(kind, this.#resources.get(kind)?.total ?? 0));
         this.#save();
+        if (isGpuKind(kind)) {
+            this.#resources = await this.#readResources(true);
+            this.#group.set_header_suffix(this.#buildAddButton(this.#window));
+        }
         this.#reload();
         this.#rows.at(-1).expanded = true;
     }

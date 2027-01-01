@@ -112,9 +112,10 @@ The extension reads everything locally and makes no network requests:
 * CPU temperature from hwmon in `/sys/class/hwmon`
 * NVIDIA GPUs from `nvidia-smi`, and AMD GPUs (including their temperature) from `/sys/class/drm`
 
-`nvidia-smi` only runs while a GPU sensor is configured. While every NVIDIA card is runtime-suspended, as on
-hybrid-graphics laptops, it is skipped so the GPU is not woken, and the card shows as idle. Suspended AMD GPUs are
-skipped in the same way. A GPU that cannot be read drops out of the top bar and returns once reads succeed.
+`nvidia-smi` runs while a GPU sensor is configured, and when a GPU sensor is added in preferences. Preferences list
+GPUs from the kernel so opening them does not probe NVIDIA cards. While every NVIDIA card is runtime-suspended, as on
+hybrid-graphics laptops, `nvidia-smi` is skipped so the GPU is not woken, and the card shows as idle. Suspended AMD
+GPUs are skipped in the same way. A GPU that cannot be read drops out of the top bar and returns once reads succeed.
 
 ## Troubleshooting
 

@@ -9,7 +9,9 @@ import {
     GB,
     GIB,
     listDisks,
+    listGpus,
     listNetworkInterfaces,
+    listNvidiaGpus,
     netRates,
     parseCpuTimes,
     parseDiskstats,
@@ -158,6 +160,32 @@ describe('parseNvidiaCsv', () => {
         ]);
 
     check('skips unsupported rows', parseNvidiaCsv('0, GPU, [N/A], [N/A], 0, 40\n0, GPU, 1, 2\n'), []);
+});
+
+describe('listNvidiaGpus', () => {
+    const drm = GLib.dir_make_tmp('nvidia-drm-XXXXXX');
+    const nvidia = GLib.dir_make_tmp('nvidia-proc-XXXXXX');
+    makeDir(drm, 'card0/device');
+    makeDir(drm, 'card1/device');
+    makeDir(nvidia, '0000:01:00.0');
+    writeHwmon(drm, 'card0/device/vendor', '0x8086\n');
+    writeHwmon(drm, 'card1/device/vendor', '0x10de\n');
+    writeHwmon(drm, 'card1/device/uevent', 'PCI_SLOT_NAME=0000:01:00.0\n');
+    writeHwmon(nvidia, '0000:01:00.0/information',
+        'Model: \t\t NVIDIA GeForce RTX 5090\nDevice Minor: \t 0\n');
+
+    check('lists NVIDIA cards from sysfs and proc without nvidia-smi', listNvidiaGpus(drm, nvidia), [{
+        id: 'nvidia-0',
+        name: 'NVIDIA GeForce RTX 5090',
+        used: 0,
+        total: 0,
+        load: 0,
+        temperature: 0
+    }]);
+
+    check('skips non-NVIDIA cards', listNvidiaGpus(drm, nvidia).some(gpu => gpu.id.includes('card0')), false);
+
+    check('lists no GPUs when the drm directory is missing', listGpus('/nonexistent', '/nonexistent'), []);
 });
 
 describe('listNetworkInterfaces', () => {

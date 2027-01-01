@@ -138,6 +138,24 @@ export async function readGpus(cancellable) {
 }
 
 /**
+ * Lists GPUs that can be offered as sensors without running nvidia-smi. AMD cards come from sysfs; NVIDIA cards come
+ * from DRM and the driver's proc files, with no VRAM totals until a later nvidia-smi read.
+ *
+ * @param {string} [drmPath] - The DRM class directory to scan.
+ * @param {string} [nvidiaPath] - The NVIDIA driver GPU directory to scan.
+ * @returns {GpuUsage[]} - One entry per GPU that can be identified without probing.
+ */
+export function listGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/driver/nvidia/gpus') {
+    let amd = [];
+    try {
+        amd = readAmdGpus(drmPath);
+    } catch {
+        amd = [];
+    }
+    return [...amd, ...listNvidiaGpus(drmPath, nvidiaPath)];
+}
+
+/**
  * Reads VRAM usage of AMD GPUs from the amdgpu sysfs counters.
  *
  * @param {string} [drmPath] - The DRM class directory to scan.
@@ -211,7 +229,67 @@ export async function readNvidiaGpus(cancellable) {
     return lastNvidiaGpus;
 }
 
-function areNvidiaCardsSuspended(drmPath = '/sys/class/drm') {
+/**
+ * Lists NVIDIA GPUs from DRM vendor IDs and the driver's proc information, without running nvidia-smi.
+ *
+ * @param {string} [drmPath] - The DRM class directory to scan.
+ * @param {string} [nvidiaPath] - The NVIDIA driver GPU directory to scan.
+ * @returns {GpuUsage[]} - One entry per NVIDIA card, with load and temperature treated as available.
+ */
+export function listNvidiaGpus(drmPath = '/sys/class/drm', nvidiaPath = '/proc/driver/nvidia/gpus') {
+    const gpus = [];
+    for (const card of listOptionalCards(drmPath)) {
+        const device = `${drmPath}/${card}/device`;
+        if (readOptionalText(`${device}/vendor`) !== NVIDIA_VENDOR_ID) {
+            continue;
+        }
+        const {name, minor} = readNvidiaInformation(device, nvidiaPath);
+        gpus.push({
+            id: `nvidia-${minor ?? card.replace('card', '')}`,
+            name: name || `NVIDIA GPU (${card})`,
+            used: 0,
+            total: 0,
+            load: 0,
+            temperature: 0
+        });
+    }
+    return gpus;
+}
+
+function readNvidiaInformation(device, nvidiaPath) {
+    const slot = nvidiaPciSlot(device);
+    const text = slot ? readOptionalText(`${nvidiaPath}/${slot}/information`) : '';
+    return {
+        name: text.match(/^Model:\s+(.+)$/m)?.[1]?.trim() ?? '',
+        minor: text.match(/^Device Minor:\s+(\d+)\s*$/m)?.[1]
+    };
+}
+
+function nvidiaPciSlot(device) {
+    const line = readOptionalText(`${device}/uevent`).split('\n').find(row => row.startsWith('PCI_SLOT_NAME='));
+    if (line) {
+        return line.slice('PCI_SLOT_NAME='.length);
+    }
+    try {
+        return GLib.path_get_basename(GLib.file_read_link(device));
+    } catch {
+        return '';
+    }
+}
+
+function listOptionalCards(drmPath) {
+    return listOptionalNames(drmPath)
+        .filter(name => /^card\d+$/.test(name))
+        .sort((a, b) => Number(a.slice(4)) - Number(b.slice(4)));
+}
+
+/**
+ * Tells whether every NVIDIA card is runtime-suspended, so nvidia-smi would wake them.
+ *
+ * @param {string} [drmPath] - The DRM class directory to scan.
+ * @returns {boolean} - True when at least one NVIDIA card is present and all of them are suspended.
+ */
+export function areNvidiaCardsSuspended(drmPath = '/sys/class/drm') {
     const statuses = listCards(drmPath)
         .filter(card => readOptionalText(`${drmPath}/${card}/device/vendor`) === NVIDIA_VENDOR_ID)
         .map(card => isRuntimeSuspended(`${drmPath}/${card}/device`));
